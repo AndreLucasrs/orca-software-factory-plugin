@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "software-factory",
   "name": "Software Factory",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Software factory panel for Orca: jobs, stages, artifacts, the visual report, pending decisions and new jobs, run in an Orca terminal.",
   "repository": "https://github.com/AndreLucasrs/orca-software-factory-plugin",
   "homepage": "https://github.com/AndreLucasrs/orca-software-factory-plugin",
