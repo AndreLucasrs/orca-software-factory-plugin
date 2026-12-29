@@ -27,8 +27,9 @@ import {
   Textarea,
   type PanelContext
 } from 'orca'
+import { describeError, errorText } from './lib/errors'
 import { LANG_NAMES, LANGS, pickLang, strings, type T } from './lib/i18n'
-import type { CommandInput, FactoryType, JobDetail, JobSummary, Overview, SetupItem, SetupStatus, Tone } from './protocol'
+import type { CommandInput, FactoryType, JobDetail, JobSummary, Overview, SetupItem, SetupStatus, Tone, WorkerError } from './protocol'
 
 type View = { kind: 'list' } | { kind: 'job'; repo: string; id: string } | { kind: 'new' }
 type Notice = { tone: 'success' | 'danger' | 'warning' | 'neutral'; text: string; code?: string } | null
@@ -53,7 +54,7 @@ const newType = atom('')
 const newCard = atom('')
 /** Idioma dos artefatos escolhido no novo job; null = o idioma da interface. "auto" = sem --lang. */
 const newLang = atom<string | null>(null)
-const types = atom<{ list: FactoryType[]; cliError?: string } | null>(null)
+const types = atom<{ list: FactoryType[]; cliError?: WorkerError | string } | null>(null)
 /** Configuração `language` do plugin: "auto" segue o idioma do Orca. */
 const langSetting = atom('auto')
 /** Relógio para os "há 2 min." andarem sem nova leitura do disco. */
@@ -137,7 +138,8 @@ function jobStatus(t: T, j: JobSummary): { label: string; tone: Tone } {
   return { label, tone: j.tone }
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+/** O erro de um plugin.request no idioma do painel (os do worker chegam como chave + parâmetros). */
+const msg = (e: unknown) => errorText(useT(), e)
 
 async function refresh(force = false): Promise<void> {
   try {
@@ -199,7 +201,15 @@ async function openReport(): Promise<void> {
   if (!j) return
   try {
     const r = await plugin.request('factory.openReport', { repo: j.repo, id: j.id })
-    set(notice, r.ok ? null : { tone: 'danger', text: useT().fmt(useT().reportFailed, { error: r.error ?? r.via }) })
+    const t = useT()
+    set(
+      notice,
+      !r.ok
+        ? { tone: 'danger', text: t.fmt(t.reportFailed, { error: r.error ?? r.via }) }
+        : r.browserError
+          ? { tone: 'warning', text: t.fmt(t.reportInEditor, { error: r.browserError }) }
+          : null
+    )
   } catch (e) {
     set(notice, { tone: 'danger', text: msg(e) })
   }
@@ -425,9 +435,9 @@ function JobList() {
   return (
     <Stack gap="md">
       {err ? <Callout tone="danger">{err}</Callout> : null}
-      {o.errors.map((e) => (
-        <Callout key={e} tone="warning">
-          {e}
+      {o.errors.map((e, i) => (
+        <Callout key={`${i}-${e.key}`} tone="warning">
+          {describeError(t, e)}
         </Callout>
       ))}
       {withJobs.length === 0 ? (
@@ -676,7 +686,7 @@ function DecisionView({ j }: { j: JobDetail }) {
     return (
       <Callout tone="warning" title={t.decisionTitle} icon="bell">
         <Stack gap="sm">
-          <Text>{d.question}</Text>
+          {d.question ? <Text>{d.question}</Text> : null}
           <Textarea label={t.commentLabel} rows={2} value={read(infoText)} onChange={(v) => set(infoText, v)} />
           <Row gap="xs" wrap>
             {d.options.map((opt) => (
@@ -868,7 +878,7 @@ function NewJobView() {
       )}
       {t?.cliError ? (
         <Text size="xs" muted>
-          {tr.fmt(tr.typesFallback, { detail: t.cliError })}
+          {tr.fmt(tr.typesFallback, { detail: typeof t.cliError === 'string' ? t.cliError : describeError(tr, t.cliError) })}
         </Text>
       ) : null}
       <Textarea label={tr.card} rows={10} placeholder={tr.cardPlaceholder} value={card} onChange={(v) => set(newCard, v)} />

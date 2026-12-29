@@ -86,8 +86,8 @@ test('job: detalhe com artefatos existentes, sem .tasks', async () => {
   assert.equal(d.report, 'report.html')
   assert.deepEqual(d.artifacts, ['intake.md', 'spec.md', 'round-1/build.md', 'round-1/gate.txt', 'round-1/review-reviewer-code.md', 'decision.md'])
   assert.equal(d.stages[6].artifact, null) // narrative.md não existe nesta cópia
-  await assert.rejects(w.request('factory.job', { repo, id: '../../etc' }), /inválido/)
-  await assert.rejects(w.request('factory.job', { repo: '/nao/aberto', id: JOB }), /não é um projeto aberto/)
+  await assert.rejects(w.request('factory.job', { repo, id: '../../etc' }), /badJobId/)
+  await assert.rejects(w.request('factory.job', { repo: '/nao/aberto', id: JOB }), /repoNotOpen/)
   await w.deactivate()
 })
 
@@ -98,7 +98,7 @@ test('openArtifact: editor.open no workspace do repo, caminho relativo; nada for
   const r = await w.request('factory.openArtifact', { repo, id: JOB, path: 'round-1/build.md' })
   assert.deepEqual(r, { ok: true, via: 'editor.open' })
   assert.deepEqual(h.callsOf('editor.open'), [{ workspaceId: 'ws0', path: `factory/jobs/${JOB}/round-1/build.md` }])
-  await assert.rejects(w.request('factory.openArtifact', { repo, id: JOB, path: '../../../checks.sh' }), /fora da pasta/)
+  await assert.rejects(w.request('factory.openArtifact', { repo, id: JOB, path: '../../../checks.sh' }), /artifactNotFound/)
   await w.deactivate()
 })
 
@@ -122,7 +122,7 @@ test('preview e launch: decisão vira factory resume --answer num terminal do Or
   assert.deepEqual(h.callsOf('terminal.create'), [{ workspaceId: 'ws0', title: `factory resume ${JOB}`, command: expected }])
   assert.deepEqual(h.callsOf('terminal.focus'), [{ terminalId: 'term-1' }])
   // Resposta fora das opções não vira comando
-  await assert.rejects(w.request('factory.preview', { kind: 'resume', repo, job: JOB, answer: 'rm' }), /não é uma das opções/)
+  await assert.rejects(w.request('factory.preview', { kind: 'resume', repo, job: JOB, answer: 'rm' }), /badAnswer/)
   await w.deactivate()
 })
 
@@ -167,6 +167,8 @@ test('types: sem o CLI, lê as fábricas do repo e a pasta embutida registrada n
   const r = await w.request('factory.types', { repo })
   assert.equal(r.source, 'files')
   assert.deepEqual(r.types.map((t) => t.type), ['feature', 'spike', 'sustentacao'])
+  assert.equal(r.cliError?.key, 'listFailed')
+  assert.equal(r.cliError?.params?.code, '1')
   await w.deactivate()
 })
 
@@ -179,7 +181,7 @@ test('show: valida o job e avisa os painéis abertos', async () => {
     { event: 'factory.show', payload: { repo, id: JOB } },
     { event: 'factory.show', payload: { view: 'new' } }
   ])
-  await assert.rejects(w.request('factory.show', { repo, id: 'nao-existe' }), /não encontrado/)
+  await assert.rejects(w.request('factory.show', { repo, id: 'nao-existe' }), /jobNotFound/)
   await w.deactivate()
 })
 
@@ -218,6 +220,24 @@ test('job running com o processo morto: alive false na lista e no detalhe; resum
   const o2 = await w2.request('factory.overview')
   assert.deepEqual(o2.jobs.map((j) => j.alive), [true, true])
   await w2.deactivate()
+  // com heartbeat: outra máquina com batida velha parou; com batida recente segue viva
+  const iso = (s: number) => new Date(Date.now() - s * 1000).toISOString()
+  const stale = makeRepo('velha', { ...sandboxJob(), status: 'running', process: { pid: 1, host: 'outra-maquina', heartbeatAt: iso(300) } })
+  const fresh = makeRepo('recente', { ...sandboxJob(), status: 'running', process: { pid: 1, host: 'outra-maquina', heartbeatAt: iso(20) } })
+  const w3 = await mountWorker(main, { host: host([stale, fresh]) })
+  const o3 = await w3.request('factory.overview')
+  assert.deepEqual(Object.fromEntries(o3.jobs.map((j) => [j.repoName, j.alive])), { velha: false, recente: true })
+  assert.equal((await w3.request('factory.job', { repo: stale, id: JOB }))!.alive, false)
+  await w3.deactivate()
+})
+
+test('listError: sem resposta no prazo, saída com erro, saída sem tipos', () => {
+  assert.deepEqual(main.listError({ ok: false, code: null, timedOut: true, stdout: '', stderr: 'killed' }, 20_000), { key: 'listTimeout', params: { seconds: '20' } })
+  assert.deepEqual(main.listError({ ok: false, code: 2, timedOut: false, stdout: '', stderr: 'a\nUnknown command: list' }, 20_000), {
+    key: 'listFailed',
+    params: { code: '2', detail: 'Unknown command: list' }
+  })
+  assert.deepEqual(main.listError({ ok: true, code: 0, timedOut: false, stdout: 'usage', stderr: '' }, 20_000), { key: 'listBadOutput', params: { detail: 'usage' } })
 })
 
 test('config: language com default auto, valida o código e avisa os painéis', async () => {
@@ -225,7 +245,7 @@ test('config: language com default auto, valida o código e avisa os painéis', 
   const w = await mountWorker(main, { host: host([repo]) })
   assert.equal((await w.request('factory.config')).language, 'auto')
   assert.equal((await w.request('factory.config', { language: 'ja' })).language, 'ja')
-  await assert.rejects(w.request('factory.config', { language: 'tlh' }), /language/)
+  await assert.rejects(w.request('factory.config', { language: 'tlh' }), /badLanguage/)
   assert.equal((await w.request('factory.config', { language: 'auto' })).language, 'auto')
   await w.deactivate()
 })
@@ -252,12 +272,12 @@ test('init e install: preview com --ui-lang; init no repo, install sem repo; ove
   assert.equal(init.line, `cd '${repo}' && factory init '${repo}' --ui-lang es`)
   assert.deepEqual(h.callsOf('terminal.create').at(-1), { workspaceId: 'ws0', title: 'factory init novo repo', command: init.line })
   // só projetos do Orca
-  await assert.rejects(w.request('factory.preview', { kind: 'init', repo: '/tmp/qualquer' }), /projeto aberto/)
+  await assert.rejects(w.request('factory.preview', { kind: 'init', repo: '/tmp/qualquer' }), /repoNotOpen/)
   await w.request('factory.config', { setupCommand: 'eval "$(fnm env)" && fnm use 24 >/dev/null' })
   const inst = await w.request('factory.launch', { kind: 'install', tool: 'delivery-lens' })
   assert.equal(inst.line, `eval "$(fnm env)" && fnm use 24 >/dev/null && npm install -g 'github:AndreLucasrs/delivery-lens#v0.2.1'`)
   assert.deepEqual(h.callsOf('terminal.create').at(-1), { workspaceId: 'ws0', title: 'npm install -g delivery-lens', command: inst.line })
-  await assert.rejects(w.request('factory.preview', { kind: 'install', tool: 'left-pad' } as never), /tool/)
+  await assert.rejects(w.request('factory.preview', { kind: 'install', tool: 'left-pad' } as never), /badTool/)
   // depois do factory init (checks.sh), o repo entra em repos e a assinatura muda
   mkdirSync(join(repo, 'factory'))
   writeFileSync(join(repo, 'factory', 'checks.sh'), '#!/bin/bash\n')
@@ -297,4 +317,17 @@ test('setup: roda os scripts com o comando configurado e lê a orquestração pe
     else process.env.ORCA_CLI = prev
     await w.deactivate()
   }
+})
+
+test('terminal que não abre: erro terminalFailed com o motivo (o painel traduz)', async () => {
+  const repo = makeRepo('factory-sandbox', sandboxJob())
+  const w = await mountWorker(main, {
+    host: host([repo], {
+      'terminal.create': () => {
+        throw new Error('no pty')
+      }
+    })
+  })
+  await assert.rejects(w.request('factory.launch', { kind: 'init', repo }), /terminalFailed.*no pty/)
+  await w.deactivate()
 })

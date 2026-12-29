@@ -77,9 +77,9 @@ test('factory resume: --answer, --info e retry sem nada', () => {
 })
 
 test('campos obrigatórios e card em arquivo', () => {
-  assert.throws(() => factoryArgs({ kind: 'run', repo: '/r', type: 'feature', card: '   ' }), /card/)
-  assert.throws(() => factoryArgs({ kind: 'run', repo: '/r', type: '', card: 'x' }), /tipo/)
-  assert.throws(() => factoryArgs({ kind: 'resume', repo: '/r', job: '' }), /job/)
+  assert.throws(() => factoryArgs({ kind: 'run', repo: '/r', type: 'feature', card: '   ' }), /cardRequired/)
+  assert.throws(() => factoryArgs({ kind: 'run', repo: '/r', type: '', card: 'x' }), /typeRequired/)
+  assert.throws(() => factoryArgs({ kind: 'resume', repo: '/r', job: '' }), /jobRequired/)
   assert.deepEqual(factoryArgs({ kind: 'run', repo: '/r', type: 't', card: 'muito longo' }, { cardFile: '/tmp/c.md' }), [
     'run', '--type', 't', '--card=/tmp/c.md', '--repo', '/r'
   ])
@@ -123,7 +123,7 @@ test('run --lang só quando escolhido, com código validado; resume --force', ()
   ])
   assert.deepEqual(factoryArgs({ kind: 'run', repo: '/r', type: 't', card: 'c', lang: 'pt-BR' }).slice(-2), ['--lang', 'pt-BR'])
   assert.ok(!factoryArgs({ kind: 'run', repo: '/r', type: 't', card: 'c' }).includes('--lang'))
-  assert.throws(() => factoryArgs({ kind: 'run', repo: '/r', type: 't', card: 'c', lang: 'en; rm -rf ~' }), /idioma/)
+  assert.throws(() => factoryArgs({ kind: 'run', repo: '/r', type: 't', card: 'c', lang: 'en; rm -rf ~' }), /badLangCode/)
   assert.deepEqual(factoryArgs({ kind: 'resume', repo: '/r', job: 'j', force: true }), ['resume', 'j', '--repo', '/r', '--force'])
 })
 
@@ -135,8 +135,8 @@ test('--ui-lang vai em run, resume e init; código fora da lista é recusado', (
     'resume', 'j', '--repo', '/r', '--answer=approve', '--ui-lang', 'ja'
   ])
   assert.deepEqual(factoryArgs({ kind: 'init', repo: '/r' }), ['init', '/r'])
-  assert.throws(() => factoryArgs({ kind: 'init', repo: '/r', uiLang: 'en;id' }), /interface/)
-  assert.throws(() => factoryArgs({ kind: 'init', repo: '  ' }), /repo/)
+  assert.throws(() => factoryArgs({ kind: 'init', repo: '/r', uiLang: 'en;id' }), /badUiLang/)
+  assert.throws(() => factoryArgs({ kind: 'init', repo: '  ' }), /repoRequired/)
 })
 
 test('factory init: cd no repo, setup, init <repo> citado; o shell entrega o caminho inteiro', () => {

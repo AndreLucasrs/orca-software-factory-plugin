@@ -18,8 +18,9 @@ export type JobSummary = {
   updatedAt: number
   /** Há uma decisão (escalated com gate) ou um pedido de informação esperando a pessoa. */
   waiting: boolean
-  /** Só para status running: false quando o processo dono do job (job.process.pid nesta máquina) morreu;
-   *  null quando não se aplica ou não dá para saber. O mesmo que `factory list --json` dá em `alive`. */
+  /** Só para status running: false quando o processo dono do job parou: job.process.heartbeatAt com
+   *  mais de 120 s (qualquer máquina) ou, sem heartbeat, job.process.pid morto nesta máquina. null
+   *  quando não se aplica ou não dá para saber. */
   alive: boolean | null
 }
 
@@ -40,6 +41,7 @@ export type StageRow = {
 }
 
 export type Decision = {
+  /** Vazio quando o job.json não traz pergunta nem motivo (o painel já tem o título "decisão pendente"). */
   question: string
   options: string[]
   gateIds: string[]
@@ -74,6 +76,33 @@ export type RepoInfo = {
   jobCount: number
 }
 
+/**
+ * Erro do worker sem texto: o painel traduz `key` (tabela `workerError` em src/locales) com `params`.
+ * Num erro lançado ele vai na mensagem (src/lib/errors.ts codifica e decodifica); em respostas, como campo.
+ */
+export type WorkerErrorKey =
+  | 'repoNotOpen'
+  | 'badJobId'
+  | 'jobNotFound'
+  | 'artifactNotFound'
+  | 'reportNotFound'
+  | 'badAnswer'
+  | 'badKind'
+  | 'badTool'
+  | 'badLanguage'
+  | 'badUiLang'
+  | 'badLangCode'
+  | 'repoRequired'
+  | 'typeRequired'
+  | 'cardRequired'
+  | 'jobRequired'
+  | 'terminalFailed'
+  | 'projectsFailed'
+  | 'listTimeout'
+  | 'listFailed'
+  | 'listBadOutput'
+export type WorkerError = { key: WorkerErrorKey; params?: Record<string, string> }
+
 export type Overview = {
   repos: RepoInfo[]
   /** Every local git project open in Orca (for `factory init` in the empty state). */
@@ -81,7 +110,7 @@ export type Overview = {
   jobs: JobSummary[]
   /** Muda quando algum job.json muda: o painel só redesenha quando ela muda. */
   signature: string
-  errors: string[]
+  errors: WorkerError[]
 }
 
 export type FactoryType = { type: string; file: string }
@@ -119,8 +148,8 @@ declare module 'orca' {
     'factory.job': { input: { repo: string; id: string }; output: JobDetail | null }
     'factory.types': {
       input: { repo: string }
-      /** cliError: quando source é files, a última linha do que `factory list --json` respondeu (o painel traduz a frase em volta). */
-      output: { types: FactoryType[]; source: 'cli' | 'files'; cliError?: string }
+      /** cliError: quando source é files, por que `factory list --json` não serviu (sem resposta, falhou, saída ilegível). */
+      output: { types: FactoryType[]; source: 'cli' | 'files'; cliError?: WorkerError }
     }
     'factory.openArtifact': {
       input: { repo: string; id: string; path: string }
@@ -128,7 +157,8 @@ declare module 'orca' {
     }
     'factory.openReport': {
       input: { repo: string; id: string }
-      output: { ok: boolean; via: string; error?: string }
+      /** browserError: o navegador embutido não abriu e o relatório foi para o editor (via editor.open / orca file open). */
+      output: { ok: boolean; via: string; error?: string; browserError?: string }
     }
     /** O comando exato que iria para o terminal (com ~ no lugar da pasta pessoal). */
     'factory.preview': { input: CommandInput; output: { line: string; display: string } }

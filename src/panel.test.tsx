@@ -1,6 +1,8 @@
 // O painel com o worker trocado por respostas fixas (o job do sandbox).
-import { assert, mockHost, mount, test } from 'orca/testing'
+import { assert, hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
+import { encodeError } from './lib/errors'
+import { TABLES } from './lib/i18n'
 import { detail, summarize } from './lib/jobs'
 import { SANDBOX_FILES, sandboxJob } from '../test/fixtures'
 import type { CommandInput, SetupStatus } from './protocol'
@@ -335,6 +337,46 @@ test('sem jobs: "como começar" roda factory init no projeto escolhido, com --ui
     await view.press({ text: 'Im Terminal ausführen' })
     assert.deepEqual(launched, [{ kind: 'init', repo: '/repos/b', uiLang: 'de' }])
     assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('erros do worker no idioma do painel: en e ja (chave + parâmetros, não texto pronto)', async () => {
+  const id = ctx.dirName
+  const cases = [
+    ['en', 'Open report (report.html)', `Job ${id} has no report.html`, "Could not list Orca's projects: boom"],
+    ['ja', TABLES.ja.openReport, `ジョブ ${id} には report.html がありません`, 'Orca のプロジェクトを一覧できませんでした: boom']
+  ] as const
+  for (const [locale, button, reportText, overviewText] of cases) {
+    const reqs = {
+      ...requests(sandboxJob()),
+      'factory.overview': () => ({ ...requests(sandboxJob())['factory.overview'](), errors: [{ key: 'projectsFailed' as const, params: { detail: 'boom' } }] }),
+      'factory.openReport': () => {
+        throw hostError('invalid_params', encodeError({ key: 'reportNotFound', params: { id } }))
+      }
+    }
+    const view = await mount(panel, { locale, host: mockHost({ requests: reqs }) })
+    try {
+      assert.ok(view.find({ text: overviewText }), `${locale}: ${overviewText}`)
+      await view.press({ label: 'Adicionar capitalize em src/strings.js' })
+      await view.press({ text: button })
+      assert.ok(view.find({ text: reportText }), `${locale}: ${reportText}`)
+      assert.ok(!view.find({ text: /factory-error:/ }))
+      assert.deepEqual(view.errors, [])
+    } finally {
+      await view.unmount()
+    }
+  }
+})
+
+test('relatório: navegador embutido falhou, abriu no editor → aviso traduzido', async () => {
+  const reqs = { ...requests(sandboxJob()), 'factory.openReport': () => ({ ok: true, via: 'editor.open', browserError: 'no browser' }) }
+  const view = await mount(panel, { locale: 'en', host: mockHost({ requests: reqs }) })
+  try {
+    await view.press({ label: 'Adicionar capitalize em src/strings.js' })
+    await view.press({ text: 'Open report (report.html)' })
+    assert.ok(view.find({ text: 'The built-in browser did not open (no browser); the report opened in the editor.' }))
   } finally {
     await view.unmount()
   }

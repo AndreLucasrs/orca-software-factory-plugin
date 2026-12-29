@@ -1,6 +1,6 @@
 // Monta os comandos `factory run` / `factory resume` que o painel manda para um terminal do Orca.
 // Puro: sem fs, sem host. Todo valor vindo da pessoa (card, resposta, texto) passa por shellQuote.
-import type { CommandInput } from '../protocol'
+import type { CommandInput, WorkerErrorKey } from '../protocol'
 
 const SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/
 
@@ -31,13 +31,20 @@ export function shellQuote(value: string): string {
   return out + "'"
 }
 
+/** A bad input: `key` and `params` are what the panel translates (src/lib/errors.ts). */
 export class CommandError extends Error {
   code = 'invalid_params'
+  constructor(
+    readonly key: WorkerErrorKey,
+    readonly params?: Record<string, string>
+  ) {
+    super(params ? `${key}: ${Object.values(params).join(', ')}` : key)
+  }
 }
 
-const need = (v: string | undefined, what: string): string => {
+const need = (v: string | undefined, key: WorkerErrorKey): string => {
   const s = (v ?? '').trim()
-  if (!s) throw new CommandError(`${what} é obrigatório`)
+  if (!s) throw new CommandError(key)
   return s
 }
 
@@ -55,7 +62,7 @@ export const UI_LANGS = ['pt', 'en', 'es', 'de', 'fr', 'zh', 'ja']
 function withUiLang(args: string[], uiLang: string | undefined): string[] {
   const l = uiLang?.trim()
   if (!l) return args
-  if (!UI_LANGS.includes(l)) throw new CommandError(`Idioma de interface inválido: ${l}`)
+  if (!UI_LANGS.includes(l)) throw new CommandError('badUiLang', { lang: l })
   return [...args, '--ui-lang', l]
 }
 
@@ -65,19 +72,19 @@ function withUiLang(args: string[], uiLang: string | undefined): string[] {
  * outra opção pelo parseArgs (strict) da fábrica.
  */
 export function factoryArgs(input: FactoryInput, opts: ArgFiles = {}): string[] {
-  if (input.kind === 'init') return withUiLang(['init', need(input.repo, 'O repo')], input.uiLang)
+  if (input.kind === 'init') return withUiLang(['init', need(input.repo, 'repoRequired')], input.uiLang)
   if (input.kind === 'run') {
-    const type = need(input.type, 'O tipo')
-    const card = opts.cardFile ?? need(input.card, 'O card')
-    const args = ['run', '--type', type, `--card=${card}`, '--repo', need(input.repo, 'O repo')]
+    const type = need(input.type, 'typeRequired')
+    const card = opts.cardFile ?? need(input.card, 'cardRequired')
+    const args = ['run', '--type', type, `--card=${card}`, '--repo', need(input.repo, 'repoRequired')]
     const lang = input.lang?.trim()
     if (lang) {
-      if (!LANG_CODE.test(lang)) throw new CommandError(`Código de idioma inválido: ${lang}`)
+      if (!LANG_CODE.test(lang)) throw new CommandError('badLangCode', { lang })
       args.push('--lang', lang)
     }
     return withUiLang(args, input.uiLang)
   }
-  const args = ['resume', need(input.job, 'O job'), '--repo', need(input.repo, 'O repo')]
+  const args = ['resume', need(input.job, 'jobRequired'), '--repo', need(input.repo, 'repoRequired')]
   const answer = input.answer?.trim()
   const info = input.info?.trim()
   // Sem --answer nem --info: `factory resume <job>` tenta de novo a partir da etapa que falhou.

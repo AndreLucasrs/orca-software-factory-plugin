@@ -8,6 +8,7 @@ import { homedir, hostname, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CommandError, displayLine, INLINE_CARD_LIMIT, infoNeedsFile, shellQuote, terminalLine, type FactoryInput } from './lib/command'
+import { workerError } from './lib/errors'
 import { detail, isSafeJobId, sortJobs, summarize, type ProcessProbe } from './lib/jobs'
 import {
   checkDeliveryLens,
@@ -21,7 +22,7 @@ import {
   setupScripts,
   type RunResult
 } from './lib/setup'
-import type { CommandInput, Config, FactoryType, JobSummary, Overview, RepoInfo, SetupStatus } from './protocol'
+import type { CommandInput, Config, FactoryType, JobSummary, Overview, RepoInfo, SetupStatus, WorkerError, WorkerErrorKey } from './protocol'
 
 type Project = { path: string; name: string; workspaceId: string | null }
 
@@ -50,11 +51,11 @@ function tempText(kind: 'card' | 'info', text: string): string {
   return file
 }
 const PROJECTS_TTL_MS = 15_000
+const LIST_TIMEOUT_MS = 20_000
 
-function fail(code: string, message: string): never {
-  const e = new Error(message) as Error & { code: string }
-  e.code = code
-  throw e
+/** Falha com uma chave que o painel traduz (src/lib/errors.ts); `code` é o código de erro do host. */
+function fail(code: string, key: WorkerErrorKey, params?: Record<string, string>): never {
+  throw workerError(code, key, params)
 }
 
 const inside = (root: string, p: string) => {
@@ -117,13 +118,23 @@ export function readRepoJobs(repo: string, repoName: string, probe: ProcessProbe
   return { jobs, sig }
 }
 
-function run(cmd: string, args: string[], timeoutMs: number): Promise<RunResult> {
+/** timedOut: o processo foi morto ao passar de timeoutMs. */
+function run(cmd: string, args: string[], timeoutMs: number): Promise<RunResult & { timedOut: boolean }> {
   return new Promise((done) => {
     execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: process.env }, (err, stdout, stderr) => {
       const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : null) : 0
-      done({ ok: !err, code, stdout: String(stdout), stderr: String(stderr || (err ? err.message : '')) })
+      const timedOut = !!err && (err as { killed?: boolean }).killed === true && code === null
+      done({ ok: !err, code, timedOut, stdout: String(stdout), stderr: String(stderr || (err ? err.message : '')) })
     })
   })
+}
+
+/** Por que `factory list --json` não serviu: sem resposta no prazo, saiu com erro, ou a saída não tem tipos. */
+export function listError(r: RunResult & { timedOut: boolean }, timeoutMs: number): WorkerError {
+  const last = (r.stderr || r.stdout).trim().split('\n').pop()?.slice(0, 160) || '?'
+  if (r.timedOut) return { key: 'listTimeout', params: { seconds: String(Math.round(timeoutMs / 1000)) } }
+  if (!r.ok) return { key: 'listFailed', params: { code: r.code === null ? '?' : String(r.code), detail: last } }
+  return { key: 'listBadOutput', params: { detail: r.stdout.trim().slice(0, 160) || '?' } }
 }
 
 /** Roda um script no shell de login da pessoa (o mesmo PATH de um terminal do Orca). */
@@ -170,14 +181,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     const want = resolve(repo)
     let p = (await projects()).find((x) => x.path === want)
     if (!p) p = (await projects(true)).find((x) => x.path === want)
-    if (!p) fail('invalid_params', `Repo não é um projeto aberto no Orca: ${repo}`)
+    if (!p) fail('invalid_params', 'repoNotOpen', { repo })
     return p
   }
 
   function jobDir(p: Project, id: string): string {
-    if (!isSafeJobId(id)) fail('invalid_params', `Id de job inválido: ${id}`)
+    if (!isSafeJobId(id)) fail('invalid_params', 'badJobId', { id })
     const dir = join(p.path, 'factory', 'jobs', id)
-    if (!existsSync(join(dir, 'job.json'))) fail('invalid_params', `Job não encontrado: ${id}`)
+    if (!existsSync(join(dir, 'job.json'))) fail('invalid_params', 'jobNotFound', { id })
     return dir
   }
 
@@ -188,7 +199,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (orca.host.has('workspace.open')) await orca.host.call('workspace.open', { workspaceId: p.workspaceId }).catch(() => {})
         return { ok: true, via: 'editor.open' }
       } catch (e) {
-        orca.log(`editor.open falhou (${(e as Error).message}); tentando orca file open`)
+        orca.log(`editor.open failed (${(e as Error).message}); trying orca file open`)
       }
     }
     const r = await orcaCli(['file', 'open', abs, '--worktree', `path:${p.path}`, '--focus', '--json'])
@@ -196,10 +207,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function line(input: CommandInput): Promise<{ line: string; display: string; cfg: Config; p: Project | null }> {
-    if (!input || !['run', 'resume', 'init', 'install'].includes(input.kind)) fail('invalid_params', 'kind deve ser run, resume, init ou install')
+    if (!input || !['run', 'resume', 'init', 'install'].includes(input.kind)) fail('invalid_params', 'badKind', { kind: String((input as { kind?: unknown } | null)?.kind ?? '') })
     const cfg = await config()
     if (input.kind === 'install') {
-      if (!isTool(input.tool)) fail('invalid_params', 'tool deve ser factory ou delivery-lens')
+      if (!isTool(input.tool)) fail('invalid_params', 'badTool', { tool: String(input.tool) })
       const l = installLine(input.tool, cfg)
       return { line: l, display: displayLine(l, homedir()), cfg, p: null }
     }
@@ -210,7 +221,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (norm.answer) {
         const d = detail(readJson(join(dir, 'job.json')), { repo: p.path, repoName: p.name, dirName: norm.job, mtimeMs: 0, files: [] })
         const options = d?.decision?.options ?? []
-        if (!options.includes(norm.answer)) fail('invalid_params', `"${norm.answer}" não é uma das opções da decisão (${options.join(', ') || 'nenhuma'})`)
+        if (!options.includes(norm.answer)) fail('invalid_params', 'badAnswer', { answer: norm.answer, options: options.join(', ') || '-' })
       }
     }
     let cardFile: string | undefined
@@ -221,7 +232,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       l = terminalLine(norm, cfg, { cardFile, infoFile })
     } catch (e) {
-      if (e instanceof CommandError) fail('invalid_params', e.message)
+      if (e instanceof CommandError) fail('invalid_params', e.key, e.params)
       throw e
     }
     return { line: l, display: displayLine(l, homedir()), cfg, p }
@@ -255,12 +266,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('factory.overview', async () => {
-    const errors: string[] = []
+    const errors: WorkerError[] = []
     let list: Project[] = []
     try {
       list = await projects()
     } catch (e) {
-      errors.push(`Não consegui listar os projetos do Orca: ${(e as Error).message}`)
+      errors.push({ key: 'projectsFailed', params: { detail: (e as Error).message } })
     }
     const repos: RepoInfo[] = []
     let jobs: JobSummary[] = []
@@ -294,7 +305,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // 1) a própria fábrica: `factory list --repo <r> --json` → { factories: [{ type, file }] }
     const shell = process.env.SHELL || '/bin/zsh'
     const cmd = terminalLineFor(cfg, ['list', '--repo', p.path, '--json'])
-    const r = await run(shell, ['-lc', cmd], 20_000)
+    const r = await run(shell, ['-lc', cmd], LIST_TIMEOUT_MS)
     if (r.ok) {
       try {
         const parsed = JSON.parse(r.stdout) as { factories?: { type?: unknown; file?: unknown }[] }
@@ -322,7 +333,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return {
       types: [...found.values()].sort((a, b) => a.type.localeCompare(b.type)),
       source: 'files' as const,
-      cliError: (r.stderr || r.stdout).trim().split('\n').pop()?.slice(0, 160) || '?'
+      cliError: listError(r, LIST_TIMEOUT_MS)
     }
   })
 
@@ -330,7 +341,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const p = await project(repo)
     const dir = jobDir(p, id)
     const abs = resolve(dir, path)
-    if (!inside(dir, abs) || !existsSync(abs)) fail('invalid_params', `Artefato fora da pasta do job ou inexistente: ${path}`)
+    if (!inside(dir, abs) || !existsSync(abs)) fail('invalid_params', 'artifactNotFound', { path })
     return openFile(p, abs)
   })
 
@@ -338,14 +349,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     const p = await project(repo)
     const dir = jobDir(p, id)
     const abs = join(dir, 'report.html')
-    if (!existsSync(abs)) fail('invalid_params', 'Este job não tem report.html')
+    if (!existsSync(abs)) fail('invalid_params', 'reportNotFound', { id })
     // A API de plugins não abre o navegador embutido; o CLI do Orca abre (orca browser tab create).
     const url = `file://${abs.split(sep).map(encodeURIComponent).join('/')}`
     const r = await orcaCli(['browser', 'tab', 'create', '--url', url, '--worktree', `path:${p.path}`, '--focus', '--json'])
     if (r.ok) return { ok: true, via: 'orca browser tab create' }
-    orca.log(`orca browser tab create falhou: ${r.stderr.trim().slice(0, 300)}`)
+    const browserError = r.stderr.trim().slice(0, 300) || '?'
+    orca.log(`orca browser tab create failed: ${browserError}`)
     const f = await openFile(p, abs)
-    return { ...f, error: f.ok ? undefined : f.error }
+    return f.ok ? { ...f, browserError } : f
   })
 
   orca.panels.handle('factory.preview', async (input) => {
@@ -367,13 +379,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     // O install não tem repo: vai no workspace de qualquer projeto aberto (ou no ativo).
     const workspaceId = l.p ? l.p.workspaceId : ((await projects().catch(() => [])).find((x) => x.workspaceId)?.workspaceId ?? null)
     if (workspaceId && orca.host.has('terminal.create')) {
-      const { terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command: l.line })
+      let terminalId: string
+      try {
+        ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command: l.line }))
+      } catch (e) {
+        fail('action_failed', 'terminalFailed', { detail: (e as Error).message.slice(0, 300) || '?' })
+      }
       if (orca.host.has('terminal.focus')) await orca.host.call('terminal.focus', { terminalId }).catch(() => {})
       return { line: l.line, display: l.display, terminalId, via: 'terminal.create' }
     }
     const worktree = l.p ? `path:${l.p.path}` : 'active'
     const r = await orcaCli(['terminal', 'create', '--worktree', worktree, '--title', title, '--command', l.line, '--focus', '--json'])
-    if (!r.ok) fail('action_failed', `Não consegui abrir o terminal: ${r.stderr.trim().slice(0, 300)}`)
+    if (!r.ok) fail('action_failed', 'terminalFailed', { detail: r.stderr.trim().slice(0, 300) || '?' })
     let terminalId: string | null = null
     try {
       terminalId = (JSON.parse(r.stdout) as { result?: { terminal?: { handle?: string } } }).result?.terminal?.handle ?? null
@@ -401,7 +418,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (typeof input[k] === 'string') await orca.settings.set(k, input[k] as string)
       }
       if (typeof input.language === 'string') {
-        if (!LANGUAGES.includes(input.language)) fail('invalid_params', `language deve ser um de: ${LANGUAGES.join(', ')}`)
+        if (!LANGUAGES.includes(input.language)) fail('invalid_params', 'badLanguage', { language: input.language, languages: LANGUAGES.join(', ') })
         await orca.settings.set('language', input.language)
       }
     }
