@@ -255,7 +255,7 @@ test('init e install: preview com --ui-lang; init no repo, install sem repo; ove
   await assert.rejects(w.request('factory.preview', { kind: 'init', repo: '/tmp/qualquer' }), /projeto aberto/)
   await w.request('factory.config', { setupCommand: 'eval "$(fnm env)" && fnm use 24 >/dev/null' })
   const inst = await w.request('factory.launch', { kind: 'install', tool: 'delivery-lens' })
-  assert.equal(inst.line, 'eval "$(fnm env)" && fnm use 24 >/dev/null && npm install -g github:AndreLucasrs/delivery-lens')
+  assert.equal(inst.line, `eval "$(fnm env)" && fnm use 24 >/dev/null && npm install -g 'github:AndreLucasrs/delivery-lens#v0.2.1'`)
   assert.deepEqual(h.callsOf('terminal.create').at(-1), { workspaceId: 'ws0', title: 'npm install -g delivery-lens', command: inst.line })
   await assert.rejects(w.request('factory.preview', { kind: 'install', tool: 'left-pad' } as never), /tool/)
   // depois do factory init (checks.sh), o repo entra em repos e a assinatura muda

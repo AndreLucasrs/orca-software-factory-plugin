@@ -25,7 +25,7 @@ The line sent is `cd <repo> && [setup &&] <factory command> run|resume …`. Car
 
 | Key | Default | Example |
 |---|---|---|
-| `factoryCommand` | `factory` | `node /path/to/orca-software-factory/bin/factory.js` |
+| `factoryCommand` | `factory` | `node /path/to/shine-software-factory/bin/factory.js` |
 | `setupCommand` | empty | `eval "$(fnm env)" && fnm use 24 >/dev/null` |
 | `language` | `auto` | `auto` (Orca's language), `pt`, `en`, `es`, `de`, `fr`, `zh`, `ja` |
 

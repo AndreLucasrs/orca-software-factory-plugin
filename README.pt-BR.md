@@ -4,7 +4,7 @@
 
 ![Painel Software Factory](images/cover.jpg)
 
-A [software factory](https://github.com/AndreLucasrs/orca-software-factory) na barra lateral do Orca: veja todos os jobs, responda as decisões e comece novos sem sair do Orca.
+A [software factory](https://github.com/AndreLucasrs/shine-software-factory) na barra lateral do Orca: veja todos os jobs, responda as decisões e comece novos sem sair do Orca.
 
 ```mermaid
 flowchart LR

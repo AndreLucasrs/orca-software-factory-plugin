@@ -4,7 +4,7 @@ English | [Português](README.pt-BR.md) · [**Open in Orca**](https://orca.dev/p
 
 ![Software Factory panel](images/cover.jpg)
 
-The [software factory](https://github.com/AndreLucasrs/orca-software-factory) in Orca's sidebar: see every job, answer its decisions and start new ones without leaving Orca.
+The [software factory](https://github.com/AndreLucasrs/shine-software-factory) in Orca's sidebar: see every job, answer its decisions and start new ones without leaving Orca.
 
 ```mermaid
 flowchart LR

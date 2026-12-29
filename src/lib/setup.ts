@@ -6,10 +6,13 @@ import { shellQuote } from './command'
 /** The factory CLI needs Node 24 (node:sqlite, parseArgs and friends). */
 export const NODE_MIN = 24
 
-/** What `npm install -g` installs for each tool the panel can install. */
+/**
+ * What `npm install -g` installs for each tool the panel can install. Pinned to a release tag, so the
+ * button installs a reviewed version and not whatever is on main today.
+ */
 export const PACKAGES = {
-  factory: 'github:AndreLucasrs/orca-software-factory',
-  'delivery-lens': 'github:AndreLucasrs/delivery-lens'
+  factory: 'github:AndreLucasrs/shine-software-factory#v0.1.0',
+  'delivery-lens': 'github:AndreLucasrs/delivery-lens#v0.2.1'
 } as const
 export type Tool = keyof typeof PACKAGES
 

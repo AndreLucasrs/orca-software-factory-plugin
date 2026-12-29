@@ -14,7 +14,7 @@ export const SANDBOX_JOB = {
   "jobDir": "/repos/factory-sandbox/factory/jobs/adicionar-capitalize-em-src-strings-js",
   "factory": {
     "id": "feature",
-    "file": "/repos/orca-software-factory/factories/feature.json"
+    "file": "/repos/shine-software-factory/factories/feature.json"
   },
   "roles": {
     "intake": {

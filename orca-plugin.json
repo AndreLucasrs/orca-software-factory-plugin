@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "software-factory",
   "name": "Software Factory",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Software factory panel for Orca: jobs, stages, artifacts, the visual report, pending decisions and new jobs, run in an Orca terminal.",
   "repository": "https://github.com/AndreLucasrs/orca-software-factory-plugin",
   "homepage": "https://github.com/AndreLucasrs/orca-software-factory-plugin",
@@ -33,7 +33,7 @@
       {
         "key": "factoryCommand",
         "title": "Factory command",
-        "description": "How to call the factory CLI in the terminal: `factory` after `npm install -g github:AndreLucasrs/orca-software-factory` (the panel offers to run it), or `node /path/to/orca-software-factory/bin/factory.js`.",
+        "description": "How to call the factory CLI in the terminal: `factory` after `npm install -g github:AndreLucasrs/shine-software-factory` (the panel offers to run it), or `node /path/to/shine-software-factory/bin/factory.js`.",
         "type": "string",
         "default": "factory"
       },
