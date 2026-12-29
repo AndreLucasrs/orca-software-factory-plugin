@@ -3,14 +3,14 @@
   "manifestVersion": 2,
   "id": "software-factory",
   "name": "Software Factory",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Software factory panel for Orca: jobs, stages, artifacts, the visual report, pending decisions and new jobs, run in an Orca terminal.",
   "repository": "https://github.com/AndreLucasrs/orca-software-factory-plugin",
   "homepage": "https://github.com/AndreLucasrs/orca-software-factory-plugin",
   "license": "MIT",
   "icon": "images/icon.png",
   "cover": {
-    "path": "images/cover.png",
+    "path": "images/cover.jpg",
     "alt": "The Software Factory panel: the first-run setup check with install buttons, the how-to-start steps and a list of factory jobs"
   },
   "engines": {
@@ -79,22 +79,16 @@
   ],
   "screenshots": [
     {
-      "path": "images/screenshot-first-run.png",
+      "path": "images/screenshot-first-run.jpg",
       "alt": "First run: the setup check lists the factory CLI as missing with an Install factory button, and How to start offers factory init for a project",
       "caption": "First run: setup check and factory init",
       "theme": "dark"
     },
     {
-      "path": "images/screenshot-jobs.png",
+      "path": "images/screenshot-jobs.jpg",
       "alt": "The job list of a project in English and in Japanese, with running, decision pending, approved and needs information jobs",
       "caption": "Jobs at a glance, in seven languages",
       "theme": "dark"
-    },
-    {
-      "path": "images/screenshot-light.png",
-      "alt": "The setup check and the job list in the light Orca theme",
-      "caption": "Light theme",
-      "theme": "light"
     }
   ]
 }

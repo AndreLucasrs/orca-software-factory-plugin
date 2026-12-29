@@ -2,7 +2,7 @@
 
 English | [Português](README.pt-BR.md) · [**Open in Orca**](https://orca.dev/plugins/andrelucasrs.software-factory?catalog=community) · [Start](#start) · [In the panel](#in-the-panel) · [Settings and internals](docs/development.md)
 
-![Software Factory panel](images/cover.png)
+![Software Factory panel](images/cover.jpg)
 
 The [software factory](https://github.com/AndreLucasrs/orca-software-factory) in Orca's sidebar: see every job, answer its decisions and start new ones without leaving Orca.
 
@@ -32,6 +32,6 @@ Needs Orca 1.4.259+ with orchestration on (Settings → Experimental).
 | **Recovery** | retry a failed job, resume one whose process died |
 | **Languages** | follows Orca: pt, en, es, de, fr, zh, ja |
 
-![Job list in English and Japanese](images/screenshot-jobs.png)
+![Job list in English and Japanese](images/screenshot-jobs.jpg)
 
 Settings and internals: [docs/development.md](docs/development.md). MIT.

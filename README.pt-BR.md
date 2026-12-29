@@ -2,7 +2,7 @@
 
 [English](README.md) | Português · [**Abrir no Orca**](https://orca.dev/plugins/andrelucasrs.software-factory?catalog=community) · [Começar](#começar) · [No painel](#no-painel) · [Configurações e detalhes](docs/development.md)
 
-![Painel Software Factory](images/cover.png)
+![Painel Software Factory](images/cover.jpg)
 
 A [software factory](https://github.com/AndreLucasrs/orca-software-factory) na barra lateral do Orca: veja todos os jobs, responda as decisões e comece novos sem sair do Orca.
 
@@ -32,6 +32,6 @@ Precisa do Orca 1.4.259+ com a orquestração ligada (Settings → Experimental)
 | **Recuperação** | tentar de novo um job que falhou, retomar um cujo processo morreu |
 | **Idiomas** | segue o Orca: pt, en, es, de, fr, zh, ja |
 
-![Lista de jobs em inglês e japonês](images/screenshot-jobs.png)
+![Lista de jobs em inglês e japonês](images/screenshot-jobs.jpg)
 
 Configurações e detalhes internos: [docs/development.md](docs/development.md). MIT.
