@@ -1,6 +1,6 @@
 # Software Factory para o Orca
 
-[English](README.md) | Português · [**Abrir no Orca**](https://orca.dev/plugins/andrelucasrs.software-factory?catalog=community)
+[English](README.md) | Português · [**Abrir no Orca**](https://orca.dev/plugins/andrelucasrs.software-factory?catalog=community) · [Começar](#começar) · [No painel](#no-painel) · [Configurações e detalhes](docs/development.md)
 
 ![Painel Software Factory](images/cover.png)
 

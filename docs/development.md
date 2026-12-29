@@ -1,6 +1,6 @@
 # Development notes
 
-[README](../README.md)
+[← README](../README.md) · [Panel behaviour](#panel-behaviour) · [Why an Orca terminal](#why-an-orca-terminal) · [Settings (Settings → Plugins → Software Factory)](#settings-settings--plugins--software-factory) · [Orca APIs used](#orca-apis-used) · [Development](#development) · [Languages](#languages)
 
 
 ## Panel behaviour
