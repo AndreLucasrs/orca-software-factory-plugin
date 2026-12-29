@@ -3,7 +3,7 @@
   "id": "software-factory",
   "name": "Software Factory",
   "version": "0.1.0",
-  "description": "Painel da software factory: jobs de factory/jobs, etapas, artefatos, decisões pendentes e novo job num terminal do Orca.",
+  "description": "Software factory panel for Orca: jobs, stages, artifacts, the visual report, pending decisions and new jobs, run in an Orca terminal.",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -23,32 +23,49 @@
     "settings": [
       {
         "key": "factoryCommand",
-        "title": "Comando da fábrica",
-        "description": "Como chamar o CLI da fábrica no terminal, por exemplo `factory` (depois de npm link) ou `node ~/caminho/orca-software-factory/bin/factory.js`.",
+        "title": "Factory command",
+        "description": "How to call the factory CLI in the terminal, e.g. `factory` (after npm install -g) or `node /path/to/orca-software-factory/bin/factory.js`.",
         "type": "string",
         "default": "factory"
       },
       {
         "key": "setupCommand",
-        "title": "Preparar o ambiente",
-        "description": "Roda antes do comando da fábrica, ligado com &&. Por exemplo `eval \"$(fnm env)\" && fnm use 24 >/dev/null` para garantir o Node 24.",
+        "title": "Environment setup",
+        "description": "Runs before the factory command, joined with &&, e.g. `eval \"$(fnm env)\" && fnm use 24 >/dev/null` to make sure Node 24 is used.",
         "type": "string",
         "default": ""
       },
       {
         "key": "language",
-        "title": "Idioma / Language",
-        "description": "Idioma do painel: `auto` segue o idioma do Orca, ou force pt, en, es, de, fr, zh ou ja. Panel language: `auto` follows Orca, or force one of these codes.",
+        "title": "Language",
+        "description": "Panel language: `auto` follows Orca, or force pt, en, es, de, fr, zh or ja.",
         "type": "string",
         "default": "auto",
-        "enum": ["auto", "pt", "en", "es", "de", "fr", "zh", "ja"]
+        "enum": [
+          "auto",
+          "pt",
+          "en",
+          "es",
+          "de",
+          "fr",
+          "zh",
+          "ja"
+        ]
       }
     ]
   },
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" },
-    { "kind": "terminal:send" },
-    { "kind": "settings:own" }
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "settings:own"
+    }
   ]
 }
