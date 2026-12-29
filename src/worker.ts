@@ -1,0 +1,335 @@
+// Worker do plugin (processo Node no host do Orca). Lê factory/jobs/*/job.json dos projetos abertos,
+// abre artefatos e o relatório, e manda `factory run|resume` para um terminal do Orca no repo.
+// O painel não toca no disco nem no host: pergunta tudo por plugin.request.
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { CommandError, displayLine, INLINE_CARD_LIMIT, shellQuote, terminalLine } from './lib/command'
+import { detail, isSafeJobId, sortJobs, summarize } from './lib/jobs'
+import type { CommandInput, Config, FactoryType, JobSummary, Overview, RepoInfo } from './protocol'
+
+type Project = { path: string; name: string; workspaceId: string | null }
+
+const DEFAULTS: Config = { factoryCommand: 'factory', setupCommand: '' }
+const PROJECTS_TTL_MS = 15_000
+
+function fail(code: string, message: string): never {
+  const e = new Error(message) as Error & { code: string }
+  e.code = code
+  throw e
+}
+
+const inside = (root: string, p: string) => {
+  const r = relative(root, p)
+  return r !== '' && !r.startsWith('..') && !isAbsolute(r)
+}
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+/** Arquivos (relativos) da pasta do job, sem pastas ocultas (.tasks) e sem descer mais de 2 níveis. */
+export function listFiles(dir: string, depth = 2, prefix = ''): string[] {
+  let entries
+  try {
+    entries = readdirSync(join(dir, prefix), { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const out: string[] = []
+  for (const e of entries) {
+    if (e.name.startsWith('.')) continue
+    const rel = prefix ? `${prefix}/${e.name}` : e.name
+    if (e.isDirectory()) {
+      if (depth > 0) out.push(...listFiles(dir, depth - 1, rel))
+    } else out.push(rel)
+  }
+  return out
+}
+
+/** Lê os jobs de um repo: só pastas com job.json válido. */
+export function readRepoJobs(repo: string, repoName: string): { jobs: JobSummary[]; sig: string[] } {
+  const dir = join(repo, 'factory', 'jobs')
+  const jobs: JobSummary[] = []
+  const sig: string[] = []
+  let names: string[] = []
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return { jobs, sig }
+  }
+  for (const name of names) {
+    if (name.startsWith('.') || !isSafeJobId(name)) continue
+    const file = join(dir, name, 'job.json')
+    let st
+    try {
+      st = statSync(file)
+    } catch {
+      continue
+    }
+    sig.push(`${file}:${st.mtimeMs}:${st.size}`)
+    const s = summarize(readJson(file), { repo, repoName, dirName: name, mtimeMs: st.mtimeMs })
+    if (s) jobs.push(s)
+  }
+  return { jobs, sig }
+}
+
+function run(cmd: string, args: string[], timeoutMs: number): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  return new Promise((done) => {
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: process.env }, (err, stdout, stderr) =>
+      done({ ok: !err, stdout: String(stdout), stderr: String(stderr || (err ? err.message : '')) })
+    )
+  })
+}
+
+const ORCA_BIN_FALLBACK = '/Applications/Orca.app/Contents/Resources/bin/orca'
+function orcaCli(args: string[], timeoutMs = 20_000) {
+  const bin = process.env.ORCA_CLI ?? (existsSync(ORCA_BIN_FALLBACK) ? ORCA_BIN_FALLBACK : 'orca')
+  return run(bin, args, timeoutMs)
+}
+
+export default function activate(orca: OrcaWorkerApi): void {
+  let projectsCache: { at: number; list: Project[] } | null = null
+
+  async function config(): Promise<Config> {
+    let s: Record<string, unknown> = {}
+    try {
+      s = (await orca.settings.get()) as Record<string, unknown>
+    } catch {}
+    return {
+      factoryCommand: typeof s.factoryCommand === 'string' && s.factoryCommand.trim() ? s.factoryCommand : DEFAULTS.factoryCommand,
+      setupCommand: typeof s.setupCommand === 'string' ? s.setupCommand : DEFAULTS.setupCommand
+    }
+  }
+
+  async function projects(force = false): Promise<Project[]> {
+    if (!force && projectsCache && Date.now() - projectsCache.at < PROJECTS_TTL_MS) return projectsCache.list
+    const [p, w] = await Promise.all([
+      orca.host.call('project.list'),
+      orca.host.call('workspace.list').catch(() => ({ workspaces: [] as { id: string; path: string; kind: string }[] }))
+    ])
+    const wsByPath = new Map<string, string>()
+    for (const ws of w.workspaces) if (ws.kind === 'worktree' || ws.kind === 'folder') wsByPath.set(resolve(ws.path), ws.id)
+    const list = p.projects
+      .filter((x) => x.kind === 'git' && !x.hidden && (x.hostId === null || x.hostId === 'local'))
+      .map((x) => ({ path: resolve(x.path), name: x.name, workspaceId: wsByPath.get(resolve(x.path)) ?? null }))
+    projectsCache = { at: Date.now(), list }
+    return list
+  }
+
+  /** Só repos que o Orca conhece; o painel nunca escolhe um caminho qualquer. */
+  async function project(repo: string): Promise<Project> {
+    const want = resolve(repo)
+    let p = (await projects()).find((x) => x.path === want)
+    if (!p) p = (await projects(true)).find((x) => x.path === want)
+    if (!p) fail('invalid_params', `Repo não é um projeto aberto no Orca: ${repo}`)
+    return p
+  }
+
+  function jobDir(p: Project, id: string): string {
+    if (!isSafeJobId(id)) fail('invalid_params', `Id de job inválido: ${id}`)
+    const dir = join(p.path, 'factory', 'jobs', id)
+    if (!existsSync(join(dir, 'job.json'))) fail('invalid_params', `Job não encontrado: ${id}`)
+    return dir
+  }
+
+  async function openFile(p: Project, abs: string): Promise<{ ok: boolean; via: string; error?: string }> {
+    if (p.workspaceId && orca.host.has('editor.open')) {
+      try {
+        await orca.host.call('editor.open', { workspaceId: p.workspaceId, path: relative(p.path, abs) })
+        if (orca.host.has('workspace.open')) await orca.host.call('workspace.open', { workspaceId: p.workspaceId }).catch(() => {})
+        return { ok: true, via: 'editor.open' }
+      } catch (e) {
+        orca.log(`editor.open falhou (${(e as Error).message}); tentando orca file open`)
+      }
+    }
+    const r = await orcaCli(['file', 'open', abs, '--worktree', `path:${p.path}`, '--focus', '--json'])
+    return r.ok ? { ok: true, via: 'orca file open' } : { ok: false, via: 'orca file open', error: r.stderr.trim().slice(0, 500) }
+  }
+
+  async function line(input: CommandInput): Promise<{ line: string; display: string; cfg: Config; p: Project }> {
+    if (!input || (input.kind !== 'run' && input.kind !== 'resume')) fail('invalid_params', 'kind deve ser run ou resume')
+    const p = await project(input.repo)
+    const cfg = await config()
+    const norm = { ...input, repo: p.path } as CommandInput
+    if (norm.kind === 'resume') {
+      const dir = jobDir(p, norm.job)
+      if (norm.answer) {
+        const d = detail(readJson(join(dir, 'job.json')), { repo: p.path, repoName: p.name, dirName: norm.job, mtimeMs: 0, files: [] })
+        const options = d?.decision?.options ?? []
+        if (!options.includes(norm.answer)) fail('invalid_params', `"${norm.answer}" não é uma das opções da decisão (${options.join(', ') || 'nenhuma'})`)
+      }
+    }
+    let cardFile: string | undefined
+    if (norm.kind === 'run' && norm.card.length > INLINE_CARD_LIMIT) {
+      const dir = join(tmpdir(), 'orca-software-factory-cards')
+      mkdirSync(dir, { recursive: true })
+      cardFile = join(dir, `card-${Date.now()}.md`)
+      writeFileSync(cardFile, norm.card)
+    }
+    let l: string
+    try {
+      l = terminalLine(norm, cfg, { cardFile })
+    } catch (e) {
+      if (e instanceof CommandError) fail('invalid_params', e.message)
+      throw e
+    }
+    return { line: l, display: displayLine(l, homedir()), cfg, p }
+  }
+
+  orca.panels.handle('factory.overview', async () => {
+    const errors: string[] = []
+    let list: Project[] = []
+    try {
+      list = await projects()
+    } catch (e) {
+      errors.push(`Não consegui listar os projetos do Orca: ${(e as Error).message}`)
+    }
+    const repos: RepoInfo[] = []
+    let jobs: JobSummary[] = []
+    const sig: string[] = []
+    for (const p of list) {
+      const initialized = existsSync(join(p.path, 'factory', 'checks.sh'))
+      const r = readRepoJobs(p.path, p.name)
+      if (!initialized && !r.jobs.length) continue
+      repos.push({ path: p.path, name: p.name, workspaceId: p.workspaceId, initialized, jobCount: r.jobs.length })
+      jobs = jobs.concat(r.jobs)
+      sig.push(...r.sig)
+    }
+    const overview: Overview = { repos, jobs: sortJobs(jobs), signature: sig.sort().join('|'), errors }
+    return overview
+  })
+
+  orca.panels.handle('factory.job', async ({ repo, id }) => {
+    const p = await project(repo)
+    const dir = jobDir(p, id)
+    const st = statSync(join(dir, 'job.json'))
+    return detail(readJson(join(dir, 'job.json')), { repo: p.path, repoName: p.name, dirName: id, mtimeMs: st.mtimeMs, files: listFiles(dir) })
+  })
+
+  orca.panels.handle('factory.types', async ({ repo }) => {
+    const p = await project(repo)
+    const cfg = await config()
+    // 1) a própria fábrica: `factory list --repo <r> --json` → { factories: [{ type, file }] }
+    const shell = process.env.SHELL || '/bin/zsh'
+    const cmd = terminalLineFor(cfg, ['list', '--repo', p.path, '--json'])
+    const r = await run(shell, ['-lc', cmd], 20_000)
+    if (r.ok) {
+      try {
+        const parsed = JSON.parse(r.stdout) as { factories?: { type?: unknown; file?: unknown }[] }
+        const types = (parsed.factories ?? [])
+          .filter((f) => typeof f.type === 'string')
+          .map((f) => ({ type: String(f.type), file: String(f.file ?? '') }))
+        if (types.length) return { types, source: 'cli' as const }
+      } catch {}
+    }
+    // 2) sem o CLI: lê os JSON das fábricas (embutidas, pela pasta registrada nos jobs, e do repo)
+    const found = new Map<string, FactoryType>()
+    const addDir = (d: string) => {
+      try {
+        for (const f of readdirSync(d)) if (f.endsWith('.json')) found.set(basename(f, '.json'), { type: basename(f, '.json'), file: join(d, f) })
+      } catch {}
+    }
+    for (const q of await projects()) {
+      for (const name of safeReaddir(join(q.path, 'factory', 'jobs'))) {
+        const j = readJson(join(q.path, 'factory', 'jobs', name, 'job.json')) as { factory?: { file?: unknown } } | null
+        const file = j?.factory?.file
+        if (typeof file === 'string' && isAbsolute(file) && !inside(join(q.path, 'factory'), file)) addDir(dirname(file))
+      }
+    }
+    addDir(join(p.path, 'factory', 'factories')) // as do repo têm precedência
+    return {
+      types: [...found.values()].sort((a, b) => a.type.localeCompare(b.type)),
+      source: 'files' as const,
+      note: `factory list --json não respondeu (${(r.stderr || r.stdout).trim().split('\n').pop()?.slice(0, 160) ?? '?'}); tipos lidos das pastas de fábricas`
+    }
+  })
+
+  orca.panels.handle('factory.openArtifact', async ({ repo, id, path }) => {
+    const p = await project(repo)
+    const dir = jobDir(p, id)
+    const abs = resolve(dir, path)
+    if (!inside(dir, abs) || !existsSync(abs)) fail('invalid_params', `Artefato fora da pasta do job ou inexistente: ${path}`)
+    return openFile(p, abs)
+  })
+
+  orca.panels.handle('factory.openReport', async ({ repo, id }) => {
+    const p = await project(repo)
+    const dir = jobDir(p, id)
+    const abs = join(dir, 'report.html')
+    if (!existsSync(abs)) fail('invalid_params', 'Este job não tem report.html')
+    // A API de plugins não abre o navegador embutido; o CLI do Orca abre (orca browser tab create).
+    const url = `file://${abs.split(sep).map(encodeURIComponent).join('/')}`
+    const r = await orcaCli(['browser', 'tab', 'create', '--url', url, '--worktree', `path:${p.path}`, '--focus', '--json'])
+    if (r.ok) return { ok: true, via: 'orca browser tab create' }
+    orca.log(`orca browser tab create falhou: ${r.stderr.trim().slice(0, 300)}`)
+    const f = await openFile(p, abs)
+    return { ...f, error: f.ok ? undefined : f.error }
+  })
+
+  orca.panels.handle('factory.preview', async (input) => {
+    const l = await line(input)
+    return { line: l.line, display: l.display }
+  })
+
+  orca.panels.handle('factory.launch', async (input) => {
+    const l = await line(input)
+    const title = input.kind === 'run' ? `factory run ${input.type}` : `factory resume ${input.job}`
+    // `factory run/resume` precisa rodar num terminal do Orca: a Run fica com o ORCA_TERMINAL_HANDLE dele.
+    if (l.p.workspaceId && orca.host.has('terminal.create')) {
+      const { terminalId } = await orca.host.call('terminal.create', { workspaceId: l.p.workspaceId, title, command: l.line })
+      if (orca.host.has('terminal.focus')) await orca.host.call('terminal.focus', { terminalId }).catch(() => {})
+      return { line: l.line, display: l.display, terminalId, via: 'terminal.create' }
+    }
+    const r = await orcaCli(['terminal', 'create', '--worktree', `path:${l.p.path}`, '--title', title, '--command', l.line, '--focus', '--json'])
+    if (!r.ok) fail('action_failed', `Não consegui abrir o terminal: ${r.stderr.trim().slice(0, 300)}`)
+    let terminalId: string | null = null
+    try {
+      terminalId = (JSON.parse(r.stdout) as { result?: { terminal?: { handle?: string } } }).result?.terminal?.handle ?? null
+    } catch {}
+    return { line: l.line, display: l.display, terminalId, via: 'orca terminal create' }
+  })
+
+  orca.panels.handle('factory.show', async (input) => {
+    const payload: { repo?: string; id?: string; view?: 'list' | 'new' } = {}
+    if (input?.repo && input?.id) {
+      const p = await project(input.repo)
+      jobDir(p, input.id)
+      payload.repo = p.path
+      payload.id = input.id
+    } else if (input?.view === 'new') payload.view = 'new'
+    else payload.view = 'list'
+    orca.panels.post('factory.show', payload)
+    return { posted: true }
+  })
+
+  orca.panels.handle('factory.config', async (input) => {
+    if (input && typeof input === 'object') {
+      for (const k of ['factoryCommand', 'setupCommand'] as const) {
+        if (typeof input[k] === 'string') await orca.settings.set(k, input[k] as string)
+      }
+    }
+    return config()
+  })
+}
+
+function safeReaddir(d: string): string[] {
+  try {
+    return readdirSync(d)
+  } catch {
+    return []
+  }
+}
+
+/** `[setup &&] <factory> <args>` para rodar escondido (só leitura: `factory list`). */
+function terminalLineFor(cfg: Config, args: string[]): string {
+  const exe = cfg.factoryCommand.trim() || 'factory'
+  const setup = cfg.setupCommand.trim()
+  return `${setup ? `${setup} && ` : ''}${exe} ${args.map(shellQuote).join(' ')}`
+}

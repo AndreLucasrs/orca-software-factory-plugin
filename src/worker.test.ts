@@ -1,0 +1,184 @@
+// O worker de verdade (src/worker.ts) sobre um host falso e um repo temporário com o job do sandbox.
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import * as main from './worker'
+import { sandboxJob } from '../test/fixtures'
+
+const JOB = 'adicionar-capitalize-em-src-strings-js'
+const dirs: string[] = []
+
+function makeRepo(name: string, job?: Record<string, unknown>, id = JOB): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sf-plugin-')))
+  dirs.push(root)
+  const repo = join(root, name)
+  mkdirSync(join(repo, 'factory', 'jobs'), { recursive: true })
+  writeFileSync(join(repo, 'factory', 'checks.sh'), '#!/bin/bash\n')
+  if (job) {
+    const dir = join(repo, 'factory', 'jobs', id)
+    mkdirSync(join(dir, 'round-1'), { recursive: true })
+    mkdirSync(join(dir, '.tasks'), { recursive: true })
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ ...job, jobDir: dir }))
+    for (const f of ['intake.md', 'spec.md', 'decision.md', 'report.html', 'round-1/build.md', 'round-1/gate.txt', 'round-1/review-reviewer-code.md', '.tasks/01-intake.md'])
+      writeFileSync(join(dir, f), `# ${f}\n`)
+  }
+  return repo
+}
+
+function host(repos: string[], extra: Record<string, unknown> = {}) {
+  return mockHost({
+    results: {
+      'project.list': {
+        projects: [
+          ...repos.map((p, i) => ({ id: `p${i}`, name: p.split('/').pop(), kind: 'git', hostId: 'local', path: p })),
+          { id: 'outro', name: 'sem-fabrica', kind: 'git', hostId: 'local', path: '/nao/existe' }
+        ],
+        truncated: false
+      },
+      'workspace.list': {
+        workspaces: repos.map((p, i) => ({ id: `ws${i}`, kind: 'worktree', name: 'main', path: p, branch: 'main', hostId: 'local' })),
+        truncated: false
+      },
+      'terminal.create': () => ({ terminalId: 'term-1' }),
+      'terminal.focus': () => ({ focused: true }),
+      'editor.open': () => ({ opened: true }),
+      'workspace.open': () => ({ opened: true }),
+      ...extra
+    },
+    settings: { factoryCommand: 'factory', setupCommand: '' }
+  })
+}
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+})
+
+test('overview: lista os repos com a fábrica e os jobs, mais novo primeiro', async () => {
+  const older = { ...sandboxJob(), id: 'job-antigo', title: 'Antigo', updatedAt: '2026-12-01T00:00:00.000Z' }
+  const repo = makeRepo('factory-sandbox', sandboxJob())
+  const dir = join(repo, 'factory', 'jobs', 'job-antigo')
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'job.json'), JSON.stringify(older))
+  mkdirSync(join(repo, 'factory', 'jobs', 'sem-job-json')) // formato antigo: ignorado
+  const h = host([repo])
+  const w = await mountWorker(main, { host: h })
+  const o = await w.request('factory.overview')
+  assert.deepEqual(o.repos.map((r) => [r.name, r.initialized, r.jobCount, r.workspaceId]), [['factory-sandbox', true, 2, 'ws0']])
+  assert.deepEqual(o.jobs.map((j) => j.id), [JOB, 'job-antigo'])
+  assert.equal(o.jobs[0].statusLabel, 'Aprovado')
+  assert.deepEqual(o.errors, [])
+  // A assinatura muda quando um job.json muda
+  const sig = o.signature
+  writeFileSync(join(dir, 'job.json'), JSON.stringify({ ...older, status: 'failed', updatedAt: '2026-12-30T00:00:00.000Z' }))
+  const o2 = await w.request('factory.overview')
+  assert.notEqual(o2.signature, sig)
+  assert.equal(o2.jobs[0].id, 'job-antigo')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('job: detalhe com artefatos existentes, sem .tasks', async () => {
+  const repo = makeRepo('factory-sandbox', sandboxJob())
+  const w = await mountWorker(main, { host: host([repo]) })
+  const d = (await w.request('factory.job', { repo, id: JOB }))!
+  assert.equal(d.stages.length, 7)
+  assert.equal(d.report, 'report.html')
+  assert.deepEqual(d.artifacts, ['intake.md', 'spec.md', 'round-1/build.md', 'round-1/gate.txt', 'round-1/review-reviewer-code.md', 'decision.md'])
+  assert.equal(d.stages[6].artifact, null) // narrative.md não existe nesta cópia
+  await assert.rejects(w.request('factory.job', { repo, id: '../../etc' }), /inválido/)
+  await assert.rejects(w.request('factory.job', { repo: '/nao/aberto', id: JOB }), /não é um projeto aberto/)
+  await w.deactivate()
+})
+
+test('openArtifact: editor.open no workspace do repo, caminho relativo; nada fora da pasta do job', async () => {
+  const repo = makeRepo('factory-sandbox', sandboxJob())
+  const h = host([repo])
+  const w = await mountWorker(main, { host: h })
+  const r = await w.request('factory.openArtifact', { repo, id: JOB, path: 'round-1/build.md' })
+  assert.deepEqual(r, { ok: true, via: 'editor.open' })
+  assert.deepEqual(h.callsOf('editor.open'), [{ workspaceId: 'ws0', path: `factory/jobs/${JOB}/round-1/build.md` }])
+  await assert.rejects(w.request('factory.openArtifact', { repo, id: JOB, path: '../../../checks.sh' }), /fora da pasta/)
+  await w.deactivate()
+})
+
+test('preview e launch: decisão vira factory resume --answer num terminal do Orca no repo', async () => {
+  const job = {
+    ...sandboxJob(),
+    status: 'escalated',
+    pending: { kind: 'decision', question: 'Aprovar?', options: ['approve', 'reject', 'another-round'] },
+    orca: { runId: 'run_x', gates: [{ id: 'gate_1', question: 'Aprovar?', options: ['approve', 'reject', 'another-round'] }] }
+  }
+  const repo = makeRepo('factory sandbox', job)
+  const h = host([repo])
+  const w = await mountWorker(main, { host: h })
+  const expected = `cd '${repo}' && factory resume ${JOB} --repo '${repo}' --answer another-round`
+  const p = await w.request('factory.preview', { kind: 'resume', repo, job: JOB, answer: 'another-round' })
+  assert.equal(p.line, expected)
+  assert.equal(h.callsOf('terminal.create').length, 0) // preview não abre terminal
+  const l = await w.request('factory.launch', { kind: 'resume', repo, job: JOB, answer: 'another-round' })
+  assert.equal(l.via, 'terminal.create')
+  assert.equal(l.terminalId, 'term-1')
+  assert.deepEqual(h.callsOf('terminal.create'), [{ workspaceId: 'ws0', title: `factory resume ${JOB}`, command: expected }])
+  assert.deepEqual(h.callsOf('terminal.focus'), [{ terminalId: 'term-1' }])
+  // Resposta fora das opções não vira comando
+  await assert.rejects(w.request('factory.preview', { kind: 'resume', repo, job: JOB, answer: 'rm' }), /não é uma das opções/)
+  await w.deactivate()
+})
+
+test('launch de factory run: card com aspas e quebras, comando configurado', async () => {
+  const repo = makeRepo('factory-sandbox')
+  const h = host([repo])
+  const w = await mountWorker(main, { host: h })
+  await w.request('factory.config', { factoryCommand: 'node ~/fabrica/bin/factory.js', setupCommand: 'eval "$(fnm env)" && fnm use 24 >/dev/null' })
+  const card = "Título do card\n\nCritério: 'x' e $(whoami)"
+  await w.request('factory.launch', { kind: 'run', repo, type: 'feature', card })
+  const [call] = h.callsOf('terminal.create') as { command: string }[]
+  assert.equal(
+    call.command,
+    `cd ${repo} && eval "$(fnm env)" && fnm use 24 >/dev/null && node ~/fabrica/bin/factory.js run --type feature --card $'Título do card\\n\\nCritério: \\'x\\' e $(whoami)' --repo ${repo}`
+  )
+  await w.deactivate()
+})
+
+test('card grande vai para um arquivo temporário', async () => {
+  const repo = makeRepo('factory-sandbox')
+  const h = host([repo])
+  const w = await mountWorker(main, { host: h })
+  const card = 'Card grande\n' + 'x'.repeat(5000)
+  const p = await w.request('factory.preview', { kind: 'run', repo, type: 'feature', card })
+  const m = /--card (\S+card-\d+\.md)/.exec(p.line)
+  assert.ok(m, p.line)
+  assert.equal(readFileSync(m![1], 'utf8'), card)
+  rmSync(m![1])
+  await w.deactivate()
+})
+
+test('types: sem o CLI, lê as fábricas do repo e a pasta embutida registrada nos jobs', async () => {
+  const builtin = realpathSync(mkdtempSync(join(tmpdir(), 'sf-factories-')))
+  dirs.push(builtin)
+  writeFileSync(join(builtin, 'feature.json'), '{}')
+  writeFileSync(join(builtin, 'sustentacao.json'), '{}')
+  const repo = makeRepo('factory-sandbox', { ...sandboxJob(), factory: { id: 'feature', file: join(builtin, 'feature.json') } })
+  mkdirSync(join(repo, 'factory', 'factories'))
+  writeFileSync(join(repo, 'factory', 'factories', 'spike.json'), '{}')
+  const w = await mountWorker(main, { host: host([repo]) })
+  await w.request('factory.config', { factoryCommand: 'false' }) // o CLI "falha": cai na leitura das pastas
+  const r = await w.request('factory.types', { repo })
+  assert.equal(r.source, 'files')
+  assert.deepEqual(r.types.map((t) => t.type), ['feature', 'spike', 'sustentacao'])
+  await w.deactivate()
+})
+
+test('show: valida o job e avisa os painéis abertos', async () => {
+  const repo = makeRepo('factory-sandbox', sandboxJob())
+  const w = await mountWorker(main, { host: host([repo]) })
+  assert.deepEqual(await w.request('factory.show', { repo, id: JOB }), { posted: true })
+  assert.deepEqual(await w.request('factory.show', { view: 'new' }), { posted: true })
+  assert.deepEqual(w.posts, [
+    { event: 'factory.show', payload: { repo, id: JOB } },
+    { event: 'factory.show', payload: { view: 'new' } }
+  ])
+  await assert.rejects(w.request('factory.show', { repo, id: 'nao-existe' }), /não encontrado/)
+  await w.deactivate()
+})

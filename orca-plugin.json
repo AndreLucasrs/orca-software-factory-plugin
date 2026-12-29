@@ -1,0 +1,46 @@
+{
+  "manifestVersion": 2,
+  "id": "software-factory",
+  "name": "Software Factory",
+  "version": "0.1.0",
+  "description": "Painel da software factory: jobs de factory/jobs, etapas, artefatos, decisões pendentes e novo job num terminal do Orca.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "software-factory",
+        "title": "Software Factory",
+        "icon": "hammer",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "factoryCommand",
+        "title": "Comando da fábrica",
+        "description": "Como chamar o CLI da fábrica no terminal, por exemplo `factory` (depois de npm link) ou `node ~/caminho/orca-software-factory/bin/factory.js`.",
+        "type": "string",
+        "default": "factory"
+      },
+      {
+        "key": "setupCommand",
+        "title": "Preparar o ambiente",
+        "description": "Roda antes do comando da fábrica, ligado com &&. Por exemplo `eval \"$(fnm env)\" && fnm use 24 >/dev/null` para garantir o Node 24.",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "terminal:send" },
+    { "kind": "settings:own" }
+  ]
+}
