@@ -10,7 +10,7 @@
 - **Pending decision** (`escalated`): the question from `job.pending` (or from Orca's gates, for an older `job.json`), one button per option and an optional comment (`--info`).
 - **Needs information** (`needs_info`, `not_reproduced`): a text box → `factory resume <job> --info "<text>"`.
 - **Failed** (`failed`): **Try again** → `factory resume <job>` (restarts from the failed stage).
-- **Process stopped** (`running`, but the process that owns the job died): the badge says "Process stopped" and **Resume** runs `factory resume <job> --force`. The worker checks `job.process.pid` on this machine (`kill -0`), the same rule as the `alive` field of `factory list --json`; a pid from another machine counts as alive.
+- **Process stopped** (`running`, but the process that owns the job died): the badge says "Process stopped" and **Resume** runs `factory resume <job> --force`. The worker decides it from `job.process`: a `heartbeatAt` (which the factory rewrites about every 30 s while the job runs) older than 120 s means stopped, on any machine; otherwise a pid on this machine is checked with `kill -0`. Without `heartbeatAt` (older factory CLI), a pid from another machine counts as alive. The heartbeat compares clocks, so the two machines need roughly synced time.
 - **New job** (+ button): repo (those with `factory/checks.sh`), type (from `factory list --json`), the card and the **artifact language**.
 
 Every action that runs the factory first shows the exact command, and only sends it to the terminal after **Run in terminal**. After a run/resume is sent, that job's buttons stay disabled until the `updatedAt` of its `job.json` changes (or a new job shows up in the repo, for a run), or for up to 30 s. This prevents double clicks and duplicate resumes; the factory also has its own lock.
@@ -65,4 +65,6 @@ The panel is available in Portuguese (pt-BR), English, Spanish, German, French, 
 
 Relative dates ("2 min ago") use `Intl.RelativeTimeFormat` and plurals use `Intl.PluralRules` in the chosen language. The strings live in [`src/locales/`](src/locales) (`en.ts` is the reference); `src/lib/i18n.test.ts` fails if a language has extra or missing keys, or different placeholders (`{n}`).
 
-The **Artifact language** picker in the new-job form starts at the UI language. With a language picked, the command gets `factory run … --lang <code>` (agents write the artifacts in it); with **Factory default**, no `--lang` is passed. Error messages that come from the worker stay in Portuguese.
+The **Artifact language** picker in the new-job form starts at the UI language. With a language picked, the command gets `factory run … --lang <code>` (agents write the artifacts in it); with **Factory default**, no `--lang` is passed.
+
+Errors from the worker are also translated: the worker never sends text, only a key and its params (`WorkerError` in `src/protocol.ts`). A thrown error carries it in its message (`src/lib/errors.ts` encodes and decodes it), `factory.overview` returns `errors: WorkerError[]` and `factory.types` a `cliError`; the panel words them with the `workerError` table of each locale. Raw output from other tools (an npm or Orca CLI error, a failing `factory --help`) is shown as it came, inside a translated sentence.
