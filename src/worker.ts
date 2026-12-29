@@ -3,16 +3,40 @@
 // O painel não toca no disco nem no host: pergunta tudo por plugin.request.
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { homedir, hostname, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { CommandError, displayLine, INLINE_CARD_LIMIT, shellQuote, terminalLine } from './lib/command'
-import { detail, isSafeJobId, sortJobs, summarize } from './lib/jobs'
+import { CommandError, displayLine, INLINE_CARD_LIMIT, infoNeedsFile, shellQuote, terminalLine } from './lib/command'
+import { detail, isSafeJobId, sortJobs, summarize, type ProcessProbe } from './lib/jobs'
 import type { CommandInput, Config, FactoryType, JobSummary, Overview, RepoInfo } from './protocol'
 
 type Project = { path: string; name: string; workspaceId: string | null }
 
-const DEFAULTS: Config = { factoryCommand: 'factory', setupCommand: '' }
+const DEFAULTS: Config = { factoryCommand: 'factory', setupCommand: '', language: 'auto' }
+const LANGUAGES = ['auto', 'pt', 'en', 'es', 'de', 'fr', 'zh', 'ja']
+
+/** O processo dono de um job running ainda existe? (kill 0 só pergunta; EPERM = existe, de outro usuário) */
+export const localProbe: ProcessProbe = {
+  host: hostname(),
+  isAlive: (pid) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (e) {
+      return (e as { code?: string }).code === 'EPERM'
+    }
+  }
+}
+
+/** Texto longo do painel (card, info) num arquivo temporário só do usuário. */
+function tempText(kind: 'card' | 'info', text: string): string {
+  const dir = join(tmpdir(), 'orca-software-factory-cards')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = join(dir, `${kind}-${Date.now()}-${randomUUID().slice(0, 8)}.md`)
+  writeFileSync(file, text, { mode: 0o600 })
+  return file
+}
 const PROJECTS_TTL_MS = 15_000
 
 function fail(code: string, message: string): never {
@@ -54,7 +78,7 @@ export function listFiles(dir: string, depth = 2, prefix = ''): string[] {
 }
 
 /** Lê os jobs de um repo: só pastas com job.json válido. */
-export function readRepoJobs(repo: string, repoName: string): { jobs: JobSummary[]; sig: string[] } {
+export function readRepoJobs(repo: string, repoName: string, probe: ProcessProbe = localProbe): { jobs: JobSummary[]; sig: string[] } {
   const dir = join(repo, 'factory', 'jobs')
   const jobs: JobSummary[] = []
   const sig: string[] = []
@@ -73,8 +97,9 @@ export function readRepoJobs(repo: string, repoName: string): { jobs: JobSummary
     } catch {
       continue
     }
-    sig.push(`${file}:${st.mtimeMs}:${st.size}`)
-    const s = summarize(readJson(file), { repo, repoName, dirName: name, mtimeMs: st.mtimeMs })
+    const s = summarize(readJson(file), { repo, repoName, dirName: name, mtimeMs: st.mtimeMs, probe })
+    // alive entra na assinatura: o processo morrer não muda o job.json, mas muda o que o painel mostra
+    sig.push(`${file}:${st.mtimeMs}:${st.size}:${s?.alive ?? ''}`)
     if (s) jobs.push(s)
   }
   return { jobs, sig }
@@ -104,7 +129,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     } catch {}
     return {
       factoryCommand: typeof s.factoryCommand === 'string' && s.factoryCommand.trim() ? s.factoryCommand : DEFAULTS.factoryCommand,
-      setupCommand: typeof s.setupCommand === 'string' ? s.setupCommand : DEFAULTS.setupCommand
+      setupCommand: typeof s.setupCommand === 'string' ? s.setupCommand : DEFAULTS.setupCommand,
+      language: typeof s.language === 'string' && LANGUAGES.includes(s.language) ? s.language : DEFAULTS.language
     }
   }
 
@@ -167,21 +193,25 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
     let cardFile: string | undefined
-    if (norm.kind === 'run' && norm.card.length > INLINE_CARD_LIMIT) {
-      const dir = join(tmpdir(), 'orca-software-factory-cards')
-      mkdirSync(dir, { recursive: true })
-      cardFile = join(dir, `card-${Date.now()}.md`)
-      writeFileSync(cardFile, norm.card)
-    }
+    let infoFile: string | undefined
+    if (norm.kind === 'run' && norm.card.length > INLINE_CARD_LIMIT) cardFile = tempText('card', norm.card)
+    if (norm.kind === 'resume' && infoNeedsFile(norm.info)) infoFile = tempText('info', norm.info!.trim())
     let l: string
     try {
-      l = terminalLine(norm, cfg, { cardFile })
+      l = terminalLine(norm, cfg, { cardFile, infoFile })
     } catch (e) {
       if (e instanceof CommandError) fail('invalid_params', e.message)
       throw e
     }
     return { line: l, display: displayLine(l, homedir()), cfg, p }
   }
+
+  // Idioma (ou outro ajuste) trocado em Settings: os painéis abertos redesenham na hora.
+  try {
+    orca.settings.onDidChange(() => {
+      void config().then((c) => orca.panels.post('factory.config', c)).catch(() => {})
+    })
+  } catch {}
 
   orca.panels.handle('factory.overview', async () => {
     const errors: string[] = []
@@ -210,7 +240,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const p = await project(repo)
     const dir = jobDir(p, id)
     const st = statSync(join(dir, 'job.json'))
-    return detail(readJson(join(dir, 'job.json')), { repo: p.path, repoName: p.name, dirName: id, mtimeMs: st.mtimeMs, files: listFiles(dir) })
+    return detail(readJson(join(dir, 'job.json')), { repo: p.path, repoName: p.name, dirName: id, mtimeMs: st.mtimeMs, files: listFiles(dir), probe: localProbe })
   })
 
   orca.panels.handle('factory.types', async ({ repo }) => {
@@ -247,7 +277,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return {
       types: [...found.values()].sort((a, b) => a.type.localeCompare(b.type)),
       source: 'files' as const,
-      note: `factory list --json não respondeu (${(r.stderr || r.stdout).trim().split('\n').pop()?.slice(0, 160) ?? '?'}); tipos lidos das pastas de fábricas`
+      cliError: (r.stderr || r.stdout).trim().split('\n').pop()?.slice(0, 160) || '?'
     }
   })
 
@@ -313,6 +343,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (input && typeof input === 'object') {
       for (const k of ['factoryCommand', 'setupCommand'] as const) {
         if (typeof input[k] === 'string') await orca.settings.set(k, input[k] as string)
+      }
+      if (typeof input.language === 'string') {
+        if (!LANGUAGES.includes(input.language)) fail('invalid_params', `language deve ser um de: ${LANGUAGES.join(', ')}`)
+        await orca.settings.set('language', input.language)
       }
     }
     return config()

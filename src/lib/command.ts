@@ -41,20 +41,43 @@ const need = (v: string | undefined, what: string): string => {
   return s
 }
 
-/** Os argumentos de `factory ...` (sem o prefixo do executável). */
-export function factoryArgs(input: CommandInput, opts: { cardFile?: string } = {}): string[] {
+/** Código de idioma aceito em --lang: BCP-47 simples (pt, pt-BR, zh-Hans-CN...). */
+export const LANG_CODE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/
+
+export type ArgFiles = { cardFile?: string; infoFile?: string }
+
+/**
+ * Os argumentos de `factory ...` (sem o prefixo do executável).
+ * Card, info e answer vão no formato `--opção=valor`: um valor que começa com "-" seria lido como
+ * outra opção pelo parseArgs (strict) da fábrica.
+ */
+export function factoryArgs(input: CommandInput, opts: ArgFiles = {}): string[] {
   if (input.kind === 'run') {
     const type = need(input.type, 'O tipo')
     const card = opts.cardFile ?? need(input.card, 'O card')
-    return ['run', '--type', type, '--card', card, '--repo', need(input.repo, 'O repo')]
+    const args = ['run', '--type', type, `--card=${card}`, '--repo', need(input.repo, 'O repo')]
+    const lang = input.lang?.trim()
+    if (lang) {
+      if (!LANG_CODE.test(lang)) throw new CommandError(`Código de idioma inválido: ${lang}`)
+      args.push('--lang', lang)
+    }
+    return args
   }
   const args = ['resume', need(input.job, 'O job'), '--repo', need(input.repo, 'O repo')]
   const answer = input.answer?.trim()
   const info = input.info?.trim()
   // Sem --answer nem --info: `factory resume <job>` tenta de novo a partir da etapa que falhou.
-  if (answer) args.push('--answer', answer)
-  if (info) args.push('--info', info)
+  if (answer) args.push(`--answer=${answer}`)
+  if (opts.infoFile) args.push('--info-file', opts.infoFile)
+  else if (info) args.push(`--info=${info}`)
+  if (input.force) args.push('--force')
   return args
+}
+
+/** Info longa ou com quebra de linha vai por arquivo (`--info-file`), como o card longo. */
+export function infoNeedsFile(info: string | undefined): boolean {
+  const s = info?.trim() ?? ''
+  return s.length > INLINE_INFO_LIMIT || /[\r\n]/.test(s)
 }
 
 /**
@@ -65,7 +88,7 @@ export function factoryArgs(input: CommandInput, opts: { cardFile?: string } = {
 export function terminalLine(
   input: CommandInput,
   cfg: { factoryCommand: string; setupCommand?: string },
-  opts: { cardFile?: string } = {}
+  opts: ArgFiles = {}
 ): string {
   const exe = cfg.factoryCommand.trim() || 'factory'
   const args = factoryArgs(input, opts).map(shellQuote).join(' ')
@@ -84,3 +107,5 @@ export function displayLine(line: string, home: string | undefined): string {
 
 /** Cards maiores que isto vão para um arquivo temporário (`--card <arquivo>`, que a fábrica aceita). */
 export const INLINE_CARD_LIMIT = 4000
+/** Infos maiores que isto (ou com quebra de linha) vão para `--info-file <arquivo>`. */
+export const INLINE_INFO_LIMIT = 4000

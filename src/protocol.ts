@@ -18,6 +18,9 @@ export type JobSummary = {
   updatedAt: number
   /** Há uma decisão (escalated com gate) ou um pedido de informação esperando a pessoa. */
   waiting: boolean
+  /** Só para status running: false quando o processo dono do job (job.process.pid nesta máquina) morreu;
+   *  null quando não se aplica ou não dá para saber. O mesmo que `factory list --json` dá em `alive`. */
+  alive: boolean | null
 }
 
 export type StageRow = {
@@ -82,10 +85,13 @@ export type Overview = {
 export type FactoryType = { type: string; file: string }
 
 export type CommandInput =
-  | { kind: 'run'; repo: string; type: string; card: string }
-  | { kind: 'resume'; repo: string; job: string; answer?: string; info?: string }
+  /** lang: idioma dos artefatos (`factory run --lang`); ausente = padrão da fábrica. */
+  | { kind: 'run'; repo: string; type: string; card: string; lang?: string }
+  /** force: `factory resume --force`, para um job running cujo processo morreu. */
+  | { kind: 'resume'; repo: string; job: string; answer?: string; info?: string; force?: boolean }
 
-export type Config = { factoryCommand: string; setupCommand: string }
+/** language: idioma da interface do painel, "auto" (o do Orca) ou um código (pt, en, es, de, fr, zh, ja). */
+export type Config = { factoryCommand: string; setupCommand: string; language: string }
 
 declare module 'orca' {
   interface PluginRequests {
@@ -93,7 +99,8 @@ declare module 'orca' {
     'factory.job': { input: { repo: string; id: string }; output: JobDetail | null }
     'factory.types': {
       input: { repo: string }
-      output: { types: FactoryType[]; source: 'cli' | 'files'; note?: string }
+      /** cliError: quando source é files, a última linha do que `factory list --json` respondeu (o painel traduz a frase em volta). */
+      output: { types: FactoryType[]; source: 'cli' | 'files'; cliError?: string }
     }
     'factory.openArtifact': {
       input: { repo: string; id: string; path: string }
@@ -115,6 +122,8 @@ declare module 'orca' {
     'factory.show': { input: { repo?: string; id?: string; view?: 'list' | 'new' }; output: { posted: boolean } }
   }
   interface PluginPanelEvents {
+    /** As configurações mudaram (na tela de Settings ou por factory.config). */
+    'factory.config': Config
     'factory.show': { repo?: string; id?: string; view?: 'list' | 'new' }
   }
 }

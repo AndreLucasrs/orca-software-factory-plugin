@@ -44,9 +44,26 @@ export function isSafeJobId(id: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) && !id.includes('..')
 }
 
+/** Como saber se um pid está vivo nesta máquina (o worker passa o de verdade; testes passam um falso). */
+export type ProcessProbe = { host: string; isAlive: (pid: number) => boolean }
+
+/**
+ * O job running ainda tem dono? A mesma regra de `factory list --json` (campo `alive`): sem pid, ou
+ * pid de outra máquina, não dá para saber e conta como vivo. Só faz sentido para status running.
+ */
+export function aliveOf(j: Record<string, unknown>, probe?: ProcessProbe): boolean | null {
+  if (j.status !== 'running') return null
+  if (typeof j.alive === 'boolean') return j.alive
+  if (!probe) return null
+  const p = (j.process && typeof j.process === 'object' ? j.process : null) as Record<string, unknown> | null
+  const pid = num(p?.pid)
+  if (!pid || p?.host !== probe.host) return true
+  return probe.isAlive(pid)
+}
+
 export function summarize(
   raw: unknown,
-  ctx: { repo: string; repoName: string; dirName: string; mtimeMs: number }
+  ctx: { repo: string; repoName: string; dirName: string; mtimeMs: number; probe?: ProcessProbe }
 ): JobSummary | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const j = raw as Record<string, unknown>
@@ -63,7 +80,8 @@ export function summarize(
     tone: known.tone,
     rounds: num(j.rounds) ?? 0,
     updatedAt: time(j.updatedAt) ?? time(j.endedAt) ?? Math.round(ctx.mtimeMs),
-    waiting: decisionOf(j) !== null || status === 'needs_info' || status === 'not_reproduced'
+    waiting: decisionOf(j) !== null || status === 'needs_info' || status === 'not_reproduced',
+    alive: aliveOf(j, ctx.probe)
   }
 }
 
@@ -115,7 +133,7 @@ export function sortArtifacts(files: string[]): string[] {
 
 export function detail(
   raw: unknown,
-  ctx: { repo: string; repoName: string; dirName: string; mtimeMs: number; files: string[]; now?: number }
+  ctx: { repo: string; repoName: string; dirName: string; mtimeMs: number; files: string[]; now?: number; probe?: ProcessProbe }
 ): JobDetail | null {
   const sum = summarize(raw, ctx)
   if (!sum) return null

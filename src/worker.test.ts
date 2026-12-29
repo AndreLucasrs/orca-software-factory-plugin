@@ -1,6 +1,6 @@
 // O worker de verdade (src/worker.ts) sobre um host falso e um repo temporário com o job do sandbox.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
@@ -112,7 +112,7 @@ test('preview e launch: decisão vira factory resume --answer num terminal do Or
   const repo = makeRepo('factory sandbox', job)
   const h = host([repo])
   const w = await mountWorker(main, { host: h })
-  const expected = `cd '${repo}' && factory resume ${JOB} --repo '${repo}' --answer another-round`
+  const expected = `cd '${repo}' && factory resume ${JOB} --repo '${repo}' --answer=another-round`
   const p = await w.request('factory.preview', { kind: 'resume', repo, job: JOB, answer: 'another-round' })
   assert.equal(p.line, expected)
   assert.equal(h.callsOf('terminal.create').length, 0) // preview não abre terminal
@@ -136,7 +136,7 @@ test('launch de factory run: card com aspas e quebras, comando configurado', asy
   const [call] = h.callsOf('terminal.create') as { command: string }[]
   assert.equal(
     call.command,
-    `cd ${repo} && eval "$(fnm env)" && fnm use 24 >/dev/null && node ~/fabrica/bin/factory.js run --type feature --card $'Título do card\\n\\nCritério: \\'x\\' e $(whoami)' --repo ${repo}`
+    `cd ${repo} && eval "$(fnm env)" && fnm use 24 >/dev/null && node ~/fabrica/bin/factory.js run --type feature $'--card=Título do card\\n\\nCritério: \\'x\\' e $(whoami)' --repo ${repo}`
   )
   await w.deactivate()
 })
@@ -147,7 +147,7 @@ test('card grande vai para um arquivo temporário', async () => {
   const w = await mountWorker(main, { host: h })
   const card = 'Card grande\n' + 'x'.repeat(5000)
   const p = await w.request('factory.preview', { kind: 'run', repo, type: 'feature', card })
-  const m = /--card (\S+card-\d+\.md)/.exec(p.line)
+  const m = /--card=(\S+card-\d+-\w+\.md)/.exec(p.line)
   assert.ok(m, p.line)
   assert.equal(readFileSync(m![1], 'utf8'), card)
   rmSync(m![1])
@@ -180,5 +180,60 @@ test('show: valida o job e avisa os painéis abertos', async () => {
     { event: 'factory.show', payload: { view: 'new' } }
   ])
   await assert.rejects(w.request('factory.show', { repo, id: 'nao-existe' }), /não encontrado/)
+  await w.deactivate()
+})
+
+test('info com quebra de linha ou longa vai por --info-file; curta vai inline com =', async () => {
+  const repo = makeRepo('factory-sandbox', { ...sandboxJob(), status: 'needs_info' })
+  const w = await mountWorker(main, { host: host([repo]) })
+  const info = 'linha 1\n- linha 2 começa com hífen'
+  const p = await w.request('factory.preview', { kind: 'resume', repo, job: JOB, info })
+  const m = / --info-file (\S+info-\d+-\w+\.md)$/.exec(p.line)
+  assert.ok(m, p.line)
+  assert.equal(readFileSync(m![1], 'utf8'), info)
+  rmSync(m![1])
+  const long = await w.request('factory.preview', { kind: 'resume', repo, job: JOB, info: 'y'.repeat(4500) })
+  assert.match(long.line, / --info-file \S+info-/)
+  rmSync(/--info-file (\S+)/.exec(long.line)![1])
+  const short = await w.request('factory.preview', { kind: 'resume', repo, job: JOB, info: '-x só uma linha' })
+  assert.ok(short.line.endsWith(`'--info=-x só uma linha'`), short.line)
+  await w.deactivate()
+})
+
+test('job running com o processo morto: alive false na lista e no detalhe; resume --force', async () => {
+  const dead = { ...sandboxJob(), status: 'running', process: { pid: 2 ** 22 + 12345, host: hostname(), startedAt: '2026-12-01T00:00:00Z' } }
+  const repo = makeRepo('factory-sandbox', dead)
+  const w = await mountWorker(main, { host: host([repo]) })
+  const o = await w.request('factory.overview')
+  assert.equal(o.jobs[0].alive, false)
+  const d = await w.request('factory.job', { repo, id: JOB })
+  assert.equal(d!.alive, false)
+  const p = await w.request('factory.preview', { kind: 'resume', repo, job: JOB, force: true })
+  assert.ok(p.line.endsWith(`resume ${JOB} --repo ${repo} --force`), p.line)
+  await w.deactivate()
+  // processo vivo (este) e de outra máquina contam como vivos
+  const mine = makeRepo('vivo', { ...sandboxJob(), status: 'running', process: { pid: process.pid, host: hostname() } })
+  const other = makeRepo('outra', { ...sandboxJob(), status: 'running', process: { pid: 2 ** 22 + 12345, host: 'outra-maquina' } })
+  const w2 = await mountWorker(main, { host: host([mine, other]) })
+  const o2 = await w2.request('factory.overview')
+  assert.deepEqual(o2.jobs.map((j) => j.alive), [true, true])
+  await w2.deactivate()
+})
+
+test('config: language com default auto, valida o código e avisa os painéis', async () => {
+  const repo = makeRepo('factory-sandbox')
+  const w = await mountWorker(main, { host: host([repo]) })
+  assert.equal((await w.request('factory.config')).language, 'auto')
+  assert.equal((await w.request('factory.config', { language: 'ja' })).language, 'ja')
+  await assert.rejects(w.request('factory.config', { language: 'tlh' }), /language/)
+  assert.equal((await w.request('factory.config', { language: 'auto' })).language, 'auto')
+  await w.deactivate()
+})
+
+test('run com --lang escolhido no painel', async () => {
+  const repo = makeRepo('factory-sandbox')
+  const w = await mountWorker(main, { host: host([repo]) })
+  const p = await w.request('factory.preview', { kind: 'run', repo, type: 'feature', card: 'Card', lang: 'de' })
+  assert.equal(p.line, `cd ${repo} && factory run --type feature --card=Card --repo ${repo} --lang de`)
   await w.deactivate()
 })
