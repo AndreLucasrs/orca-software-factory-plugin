@@ -7,12 +7,13 @@ import { shellQuote } from './command'
 export const NODE_MIN = 24
 
 /**
- * What `npm install -g` installs for each tool the panel can install. Pinned to a release tag, so the
- * button installs a reviewed version and not whatever is on main today.
+ * What `npm install -g` installs for each tool the panel can install. Pinned to full commit SHAs, not
+ * tags (a tag can be moved): the Orca directory reviews exactly these commits. Bump them together
+ * with a plugin release. shine-software-factory v0.3.0 and delivery-lens v0.2.4.
  */
 export const PACKAGES = {
-  factory: 'github:AndreLucasrs/shine-software-factory#v0.3.0',
-  'delivery-lens': 'github:AndreLucasrs/delivery-lens#v0.2.4'
+  factory: 'github:AndreLucasrs/shine-software-factory#2e03cffd922f3ad9012bdb5e0f03050cf699f2bc',
+  'delivery-lens': 'github:AndreLucasrs/delivery-lens#5cf3f328e6f50459de5b3c508f6913ec583e61d1'
 } as const
 export type Tool = keyof typeof PACKAGES
 
