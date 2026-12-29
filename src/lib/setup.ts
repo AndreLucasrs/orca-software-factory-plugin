@@ -11,8 +11,8 @@ export const NODE_MIN = 24
  * button installs a reviewed version and not whatever is on main today.
  */
 export const PACKAGES = {
-  factory: 'github:AndreLucasrs/shine-software-factory#v0.1.0',
-  'delivery-lens': 'github:AndreLucasrs/delivery-lens#v0.2.1'
+  factory: 'github:AndreLucasrs/shine-software-factory#v0.2.0',
+  'delivery-lens': 'github:AndreLucasrs/delivery-lens#v0.2.3'
 } as const
 export type Tool = keyof typeof PACKAGES
 
