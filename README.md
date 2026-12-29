@@ -1,67 +1,93 @@
-# Software Factory (plugin do Orca)
+# Software Factory (Orca plugin)
 
-Painel na barra lateral direita do [Orca](https://github.com/stablyai/orca) para a [orca-software-factory](../orca-software-factory): lista os jobs da fábrica dos projetos abertos, mostra as etapas de cada um, abre artefatos e o relatório, responde decisões pendentes e começa jobs novos num terminal do Orca.
+English | [Português](README.pt-BR.md)
 
-## O que ele faz
+A panel in [Orca](https://github.com/stablyai/orca)'s right sidebar for [orca-software-factory](https://github.com/AndreLucasrs/orca-software-factory): it lists the factory jobs of the open projects, shows each job's stages, opens artifacts and the report, answers pending decisions and starts new jobs in an Orca terminal.
 
-- **Lista de jobs**: para cada projeto git aberto no Orca que tem `factory/jobs/*/job.json`, os jobs com status, tipo, rodadas e última atualização, o mais novo primeiro. Atualiza a cada 4 s enquanto o painel está visível (só redesenha quando algum `job.json` muda).
-- **Detalhe do job**: etapas (etapa, rodada, papel, agente, veredito, status, duração), motivo, branch/base/Run, PR, um botão por artefato (`intake.md`, `spec.md`, `round-N/*.md`, `decision.md`…) que abre no editor do Orca, e **Abrir relatório**, que abre `report.html` no navegador embutido do Orca. Enter ou duplo clique numa etapa abre o artefato dela.
-- **Decisão pendente** (`escalated`): a pergunta de `job.pending` (ou dos gates do Orca, num `job.json` antigo), um botão por opção e um comentário opcional (`--info`).
-- **Precisa de informação** (`needs_info`, `not_reproduced`): caixa de texto → `factory resume <job> --info "<texto>"`.
-- **Falhou** (`failed`): **Tentar de novo** → `factory resume <job>` (recomeça da etapa que falhou).
-- **Processo parou** (`running`, mas o processo dono do job morreu): o badge mostra "Processo parou" e **Retomar** roda `factory resume <job> --force`. O worker confere `job.process.pid` nesta máquina (`kill -0`), a mesma regra do campo `alive` de `factory list --json`; pid de outra máquina conta como vivo.
-- **Novo job** (botão +): repo (os que têm `factory/checks.sh`), tipo (de `factory list --json`), o card e o **idioma dos artefatos**.
+Related repos:
 
-Toda ação que roda a fábrica mostra antes o comando exato e só manda para o terminal depois de **Rodar no terminal**. Depois de enviar um run/resume, os botões daquele job ficam desabilitados até o `updatedAt` do `job.json` mudar (ou um job novo aparecer no repo, no caso do run), ou até 30 s. Isso evita clique duplo e resume duplicado; a fábrica também tem um lock próprio.
+- [orca-software-factory](https://github.com/AndreLucasrs/orca-software-factory): the `factory` CLI this panel drives.
+- [delivery-lens](https://github.com/AndreLucasrs/delivery-lens): renders the `report.html` the panel opens.
 
-## Idioma
+## Install
 
-O painel está em português (pt-BR), inglês, espanhol, alemão, francês, chinês simplificado e japonês. Por padrão segue o idioma da interface do Orca (`env.locale` da API de plugins); variantes regionais caem no idioma base (`pt-PT` → pt, `zh-TW` → zh) e um idioma sem tradução cai em inglês. A configuração `language` força um deles. Trocar a configuração redesenha o painel aberto na hora.
+Requirements:
 
-Datas relativas ("há 2 min.") usam `Intl.RelativeTimeFormat` e plurais usam `Intl.PluralRules` no idioma escolhido. Os textos ficam em [`src/locales/`](src/locales) (`en.ts` é a referência); `src/lib/i18n.test.ts` falha se algum idioma tiver chave a mais, a menos ou placeholder (`{n}`) diferente.
+- Orca 1.4.259 or newer, with orchestration enabled (Settings → Experimental) so the factory can run.
+- The `factory` CLI on your PATH (`npm install -g github:AndreLucasrs/orca-software-factory`, Node 24), or the `factoryCommand` setting pointing at it.
 
-O seletor **Idioma dos artefatos** no novo job começa no idioma da interface. Com um idioma escolhido, o comando leva `factory run … --lang <código>` (os agentes escrevem os artefatos nele); com **Padrão da fábrica**, o `--lang` não vai. Mensagens de erro que vêm do worker continuam em português.
-
-## Por que um terminal do Orca
-
-`factory run` e `factory resume` precisam rodar num terminal do Orca: a Run da orquestração fica presa ao `ORCA_TERMINAL_HANDLE` de quem a criou. O worker chama `terminal.create` (API de plugins) no workspace do repo com o comando e depois `terminal.focus`, então a pessoa acompanha o terminal e o kanban de agentes. Se o repo não tiver workspace no Orca, cai para `orca terminal create --worktree path:<repo> --command … --focus`.
-
-A linha enviada é `cd <repo> && [preparar &&] <comando da fábrica> run|resume …`. Card, resposta e texto são citados para bash/zsh numa linha só (aspas simples, ou `$'…'` quando há quebra de linha; `!` vira `\x21`). Card, info e resposta vão como `--card=<valor>`, `--info=<valor>` e `--answer=<valor>`: um valor que começa com `-` seria lido como outra opção pelo `parseArgs` da fábrica. Cards com mais de 4000 caracteres vão para um arquivo temporário (`--card=<arquivo>`); infos com mais de 4000 caracteres ou com quebra de linha vão como `--info-file <arquivo>`. Os arquivos ficam em `$TMPDIR/orca-software-factory-cards`, só com permissão do usuário.
-
-## Configurações (Settings → Plugins → Software Factory)
-
-| Chave | Padrão | Exemplo |
-|---|---|---|
-| `factoryCommand` | `factory` | `node ~/dev/orca-software-factory/bin/factory.js` |
-| `setupCommand` | vazio | `eval "$(fnm env)" && fnm use 24 >/dev/null` |
-| `language` | `auto` | `auto` (o idioma do Orca), `pt`, `en`, `es`, `de`, `fr`, `zh`, `ja` |
-
-`factory list --json` roda escondido (é só leitura) com `$SHELL -lc`. Se não responder, o painel lê os tipos das pastas de fábricas (a pasta embutida registrada em `job.json → factory.file` e `<repo>/factory/factories/`).
-
-## APIs do Orca usadas
-
-| Para quê | Como |
-|---|---|
-| Projetos e workspaces | `project.list`, `workspace.list` (`workspace:read`) |
-| Abrir artefato no editor | `editor.open` + `workspace.open` (`workspace:write`); sem workspace, `orca file open` |
-| Terminal para run/resume | `terminal.create`, `terminal.focus` (`terminal:send`, `workspace:write`) |
-| Configurações | `orca.settings` (`settings:own`); `onDidChange` avisa o painel (evento `factory.config`) |
-| Idioma do Orca | `env.locale` no painel |
-| Relatório no navegador embutido | **não há API de plugin**: o worker chama `orca browser tab create --url file://… --worktree path:<repo> --focus`; se falhar, abre `report.html` no editor |
-| Ler `job.json` | `node:fs` no worker (`trusted-worker`); não há API de arquivos para plugins |
-
-## Desenvolver
+Once the plugin is listed in Orca's community catalog, install it from there. Until then, install it from the Git repository:
 
 ```sh
-orca plugin test .       # parsing do job.json, citação no bash/zsh reais, worker e painel com host falso
-orca plugin check .      # renderiza o painel com o worker num host falso
+orca plugin install AndreLucasrs/orca-software-factory-plugin
+```
+
+The plugin runs code (a trusted worker that reads `job.json` and opens terminals), so the first run stops with `approval_required` and prints what it would be granted and the exact command to re-run with `--approve <fingerprint>`. From a local clone, `orca plugin install <path-to-clone>` works the same way.
+
+## What it does
+
+- **Job list**: for each git project open in Orca that has `factory/jobs/*/job.json`, its jobs with status, type, rounds and last update, newest first. Refreshes every 4 s while the panel is visible (and only redraws when a `job.json` changed).
+- **Job detail**: stages (stage, round, role, agent, verdict, status, duration), reason, branch/base/Run, PR, one button per artifact (`intake.md`, `spec.md`, `round-N/*.md`, `decision.md`…) that opens it in Orca's editor, and **Open report**, which opens `report.html` in Orca's built-in browser. Enter or double-click on a stage opens its artifact.
+- **Pending decision** (`escalated`): the question from `job.pending` (or from Orca's gates, for an older `job.json`), one button per option and an optional comment (`--info`).
+- **Needs information** (`needs_info`, `not_reproduced`): a text box → `factory resume <job> --info "<text>"`.
+- **Failed** (`failed`): **Try again** → `factory resume <job>` (restarts from the failed stage).
+- **Process stopped** (`running`, but the process that owns the job died): the badge says "Process stopped" and **Resume** runs `factory resume <job> --force`. The worker checks `job.process.pid` on this machine (`kill -0`), the same rule as the `alive` field of `factory list --json`; a pid from another machine counts as alive.
+- **New job** (+ button): repo (those with `factory/checks.sh`), type (from `factory list --json`), the card and the **artifact language**.
+
+Every action that runs the factory first shows the exact command, and only sends it to the terminal after **Run in terminal**. After a run/resume is sent, that job's buttons stay disabled until the `updatedAt` of its `job.json` changes (or a new job shows up in the repo, for a run), or for up to 30 s. This prevents double clicks and duplicate resumes; the factory also has its own lock.
+
+## Languages
+
+The panel is available in Portuguese (pt-BR), English, Spanish, German, French, Simplified Chinese and Japanese. By default it follows Orca's UI language (`env.locale` from the plugin API); regional variants map to the base language (`pt-PT` → pt, `zh-TW` → zh), and a language without a translation falls back to English. The `language` setting forces one of them. Changing the setting redraws an open panel right away.
+
+Relative dates ("2 min ago") use `Intl.RelativeTimeFormat` and plurals use `Intl.PluralRules` in the chosen language. The strings live in [`src/locales/`](src/locales) (`en.ts` is the reference); `src/lib/i18n.test.ts` fails if a language has extra or missing keys, or different placeholders (`{n}`).
+
+The **Artifact language** picker in the new-job form starts at the UI language. With a language picked, the command gets `factory run … --lang <code>` (agents write the artifacts in it); with **Factory default**, no `--lang` is passed. Error messages that come from the worker stay in Portuguese.
+
+## Why an Orca terminal
+
+`factory run` and `factory resume` must run in an Orca terminal: the orchestration Run is tied to the `ORCA_TERMINAL_HANDLE` of whoever created it. The worker calls `terminal.create` (plugin API) in the repo's workspace with the command, then `terminal.focus`, so you can follow the terminal and the agent kanban. If the repo has no workspace in Orca, it falls back to `orca terminal create --worktree path:<repo> --command … --focus`.
+
+The line sent is `cd <repo> && [setup &&] <factory command> run|resume …`. Card, answer and text are quoted for bash/zsh on a single line (single quotes, or `$'…'` when there are line breaks; `!` becomes `\x21`). Card, info and answer go as `--card=<value>`, `--info=<value>` and `--answer=<value>`: a value starting with `-` would otherwise be read as another option by the factory's `parseArgs`. Cards over 4000 characters go to a temp file (`--card=<file>`); infos over 4000 characters or with line breaks go as `--info-file <file>`. The files live in `$TMPDIR/orca-software-factory-cards`, readable only by the user.
+
+## Settings (Settings → Plugins → Software Factory)
+
+| Key | Default | Example |
+|---|---|---|
+| `factoryCommand` | `factory` | `node /path/to/orca-software-factory/bin/factory.js` |
+| `setupCommand` | empty | `eval "$(fnm env)" && fnm use 24 >/dev/null` |
+| `language` | `auto` | `auto` (Orca's language), `pt`, `en`, `es`, `de`, `fr`, `zh`, `ja` |
+
+`factory list --json` runs in the background (it is read-only) through `$SHELL -lc`. If it does not answer, the panel reads the types from the factory folders (the built-in folder recorded in `job.json → factory.file` and `<repo>/factory/factories/`).
+
+## Orca APIs used
+
+| For | How |
+|---|---|
+| Projects and workspaces | `project.list`, `workspace.list` (`workspace:read`) |
+| Opening an artifact in the editor | `editor.open` + `workspace.open` (`workspace:write`); without a workspace, `orca file open` |
+| Terminal for run/resume | `terminal.create`, `terminal.focus` (`terminal:send`, `workspace:write`) |
+| Settings | `orca.settings` (`settings:own`); `onDidChange` notifies the panel (`factory.config` event) |
+| Orca's language | `env.locale` in the panel |
+| Report in the built-in browser | **no plugin API**: the worker calls `orca browser tab create --url file://… --worktree path:<repo> --focus`; if that fails, it opens `report.html` in the editor |
+| Reading `job.json` | `node:fs` in the worker (`trusted-worker`); there is no file API for plugins |
+
+## Development
+
+```sh
+orca plugin test .       # job.json parsing, quoting in real bash/zsh, worker and panel against a fake host
+orca plugin check .      # renders the panel with the worker on a fake host
 orca plugin validate .
-orca plugin dev load .   # precisa de --approve <fingerprint> (o comando mostra)
+orca plugin dev load .   # needs --approve <fingerprint> (the command prints it)
 orca plugin dev request . factory.overview
-orca plugin dev request . factory.preview --data '{"kind":"resume","repo":"/caminho/repo","job":"<id>","answer":"approve"}'
-orca plugin dev request . factory.show --data '{"repo":"/caminho/repo","id":"<id>"}'   # o painel aberto mostra o job
-orca plugin dev request . factory.config --data '{"language":"ja"}'                    # painel em japonês; volte com "auto"
+orca plugin dev request . factory.preview --data '{"kind":"resume","repo":"/path/to/repo","job":"<id>","answer":"approve"}'
+orca plugin dev request . factory.show --data '{"repo":"/path/to/repo","id":"<id>"}'   # the open panel shows the job
+orca plugin dev request . factory.config --data '{"language":"ja"}'                   # panel in Japanese; switch back with "auto"
 orca plugin shot local.software-factory --width 380
 ```
 
-`npx tsc -p .` precisa de `@types/node` (o worker usa `node:fs` e `node:child_process`); com ele, o projeto não tem erros de tipo.
+`npx tsc -p .` needs `@types/node` (the worker uses `node:fs` and `node:child_process`); with it, the project has no type errors.
+
+## License
+
+MIT
