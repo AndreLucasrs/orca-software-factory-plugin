@@ -77,10 +77,10 @@ test('isReady ignora o opcional', () => {
 })
 
 test('install: npm install -g do pacote certo, depois do setup; o shell vê as palavras exatas', () => {
-  assert.equal(installLine('factory', { setupCommand: '' }), "npm install -g 'github:AndreLucasrs/shine-software-factory#v0.3.0'")
+  assert.equal(installLine('factory', { setupCommand: '' }), "npm install -g 'github:AndreLucasrs/shine-software-factory#2e03cffd922f3ad9012bdb5e0f03050cf699f2bc'")
   assert.equal(
     installLine('delivery-lens', { setupCommand: 'eval "$(fnm env)" && fnm use 24 >/dev/null' }),
-    `eval "$(fnm env)" && fnm use 24 >/dev/null && npm install -g 'github:AndreLucasrs/delivery-lens#v0.2.4'`
+    `eval "$(fnm env)" && fnm use 24 >/dev/null && npm install -g 'github:AndreLucasrs/delivery-lens#5cf3f328e6f50459de5b3c508f6913ec583e61d1'`
   )
   assert.equal(isTool('factory'), true)
   assert.equal(isTool('delivery-lens'), true)
@@ -93,4 +93,8 @@ test('install: npm install -g do pacote certo, depois do setup; o shell vê as p
       assert.deepEqual(argv, ['install', '-g', PACKAGES[tool]])
     }
   }
+})
+
+test('install targets are pinned to full commit SHAs, never tags or branches', () => {
+  for (const target of Object.values(PACKAGES)) assert.match(target, /^github:[\w.-]+\/[\w.-]+#[0-9a-f]{40}$/)
 })
