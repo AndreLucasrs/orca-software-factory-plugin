@@ -1,6 +1,6 @@
 # Software Factory para o Orca
 
-[English](README.md) | Português · [**Abrir no Orca**](https://orca.dev/plugins/andrelucasrs.software-factory?catalog=community) · [Começar](#começar) · [No painel](#no-painel) · [Configurações e detalhes](docs/development.md)
+[English](README.md) | Português · [**Abrir no Orca**](https://orca.dev/plugins/andrelucasrs.software-factory?catalog=community) · [Começar](#começar) · [Casos de uso](#casos-de-uso) · [No painel](#no-painel) · [Configurações e detalhes](docs/development.md)
 
 ![Painel Software Factory](images/cover.jpg)
 
@@ -23,6 +23,24 @@ flowchart LR
 
 Precisa do Orca 1.4.259+ com a orquestração ligada (Settings → Experimental).
 
+## Casos de uso
+
+**Todo dia.** Abra o painel: o cartão de setup diz o que falta e, embaixo, aparecem os jobs de cada projeto aberto.
+
+![Cartão de setup e a lista de jobs de um projeto](images/use-jobs.pt-BR.png)
+
+**Acompanhar um job.** Clique nele: etapas, agentes, vereditos e durações, os artefatos e **Abrir relatório**.
+
+![Um job com duas rodadas: falta informação, ajustes pedidos e depois aprovado](images/use-job-detail.pt-BR.png)
+
+**Responder uma decisão.** Quando o aprovador escala, a pergunta aparece com um botão por opção. O painel mostra o comando e roda num terminal do Orca.
+
+```bash
+factory resume <job> --answer=approve
+```
+
+![Uma decisão pendente com approve, reject e another-round](images/use-decision.pt-BR.png)
+
 ## No painel
 
 | | |
@@ -31,7 +49,5 @@ Precisa do Orca 1.4.259+ com a orquestração ligada (Settings → Experimental)
 | **Decisões** | aprovar, rejeitar, mais uma rodada ou mandar a informação que faltava |
 | **Recuperação** | tentar de novo um job que falhou, retomar um cujo processo morreu |
 | **Idiomas** | segue o Orca: pt, en, es, de, fr, zh, ja |
-
-![Lista de jobs em inglês e japonês](images/screenshot-jobs.jpg)
 
 Configurações e detalhes internos: [docs/development.md](docs/development.md). MIT.

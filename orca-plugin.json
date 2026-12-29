@@ -79,15 +79,21 @@
   ],
   "screenshots": [
     {
-      "path": "images/screenshot-first-run.jpg",
-      "alt": "First run: the setup check lists the factory CLI as missing with an Install factory button, and How to start offers factory init for a project",
-      "caption": "First run: setup check and factory init",
+      "path": "images/screenshot-jobs.jpg",
+      "alt": "The setup card and a project's job list next to a pending decision with approve, reject and another-round buttons and the job's stages",
+      "caption": "Jobs and a pending decision",
       "theme": "dark"
     },
     {
-      "path": "images/screenshot-jobs.jpg",
-      "alt": "The job list of a project in English and in Japanese, with running, decision pending, approved and needs information jobs",
-      "caption": "Jobs at a glance, in seven languages",
+      "path": "images/screenshot-job-detail.jpg",
+      "alt": "A job with two rounds: stages, agents, verdicts and durations, next to the job list in Portuguese",
+      "caption": "Every stage of a job, in seven languages",
+      "theme": "dark"
+    },
+    {
+      "path": "images/screenshot-first-run.jpg",
+      "alt": "First run: the setup check lists the factory CLI as missing with an Install factory button, and How to start offers factory init for a project",
+      "caption": "First run: setup check and factory init",
       "theme": "dark"
     }
   ]
