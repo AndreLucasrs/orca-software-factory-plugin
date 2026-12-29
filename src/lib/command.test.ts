@@ -126,3 +126,25 @@ test('run --lang só quando escolhido, com código validado; resume --force', ()
   assert.throws(() => factoryArgs({ kind: 'run', repo: '/r', type: 't', card: 'c', lang: 'en; rm -rf ~' }), /idioma/)
   assert.deepEqual(factoryArgs({ kind: 'resume', repo: '/r', job: 'j', force: true }), ['resume', 'j', '--repo', '/r', '--force'])
 })
+
+test('--ui-lang vai em run, resume e init; código fora da lista é recusado', () => {
+  assert.deepEqual(factoryArgs({ kind: 'run', repo: '/r', type: 't', card: 'c', lang: 'pt', uiLang: 'en' }), [
+    'run', '--type', 't', '--card=c', '--repo', '/r', '--lang', 'pt', '--ui-lang', 'en'
+  ])
+  assert.deepEqual(factoryArgs({ kind: 'resume', repo: '/r', job: 'j', answer: 'approve', uiLang: 'ja' }), [
+    'resume', 'j', '--repo', '/r', '--answer=approve', '--ui-lang', 'ja'
+  ])
+  assert.deepEqual(factoryArgs({ kind: 'init', repo: '/r' }), ['init', '/r'])
+  assert.throws(() => factoryArgs({ kind: 'init', repo: '/r', uiLang: 'en;id' }), /interface/)
+  assert.throws(() => factoryArgs({ kind: 'init', repo: '  ' }), /repo/)
+})
+
+test('factory init: cd no repo, setup, init <repo> citado; o shell entrega o caminho inteiro', () => {
+  const repo = "/repos/meu repo $(x) 'q'"
+  const line = terminalLine({ kind: 'init', repo, uiLang: 'fr' }, { factoryCommand: 'factory', setupCommand: 'eval "$(fnm env)"' })
+  assert.equal(line, `cd '/repos/meu repo $(x) '\\''q'\\''' && eval "$(fnm env)" && factory init '/repos/meu repo $(x) '\\''q'\\''' --ui-lang fr`)
+  for (const sh of ['/bin/bash', '/bin/zsh'].filter((x) => existsSync(x))) {
+    const argv: string[] = execFileSync(sh, ['-c', line.replace(/^.*&& factory/, "printf '%s\\0'")], { encoding: 'utf8' }).split('\0').slice(0, -1)
+    assert.deepEqual(argv, ['init', repo, '--ui-lang', 'fr'])
+  }
+})

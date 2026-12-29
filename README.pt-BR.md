@@ -9,6 +9,16 @@ Repositórios relacionados:
 - [orca-software-factory](https://github.com/AndreLucasrs/orca-software-factory): a CLI `factory` que este painel conduz.
 - [delivery-lens](https://github.com/AndreLucasrs/delivery-lens): gera o `report.html` que o painel abre.
 
+[Abrir no Orca](https://orca.dev/plugins/andrelucasrs.software-factory?catalog=community)
+
+## Começando
+
+1. Instale **Software Factory** pelo catálogo de plugins do Orca (ou pelo link acima) e aprove.
+2. Abra o painel (ícone de martelo na barra lateral direita). O cartão **Configuração** confere a CLI `factory`, o Node 24, a orquestração do Orca, o git e o `delivery-lens` opcional; **Instalar a factory** / **Instalar o delivery-lens** rodam `npm install -g github:AndreLucasrs/<repo>` num terminal do Orca. O Node não é instalado pelo painel (nodejs.org, fnm ou nvm).
+3. Em **Como começar**, escolha um projeto e aperte **Rodar factory init**.
+4. Revise `factory/checks.sh` e faça commit de `factory/` e `.gitignore`.
+5. Aperte **+** (Novo job), escolha o tipo, cole o card e comece o job.
+
 ## Instalação
 
 Requisitos:
@@ -16,7 +26,7 @@ Requisitos:
 - Orca 1.4.259 ou mais novo, com a orquestração ligada (Settings → Experimental) para a fábrica rodar.
 - A CLI `factory` no PATH (`npm install -g github:AndreLucasrs/orca-software-factory`, Node 24), ou a configuração `factoryCommand` apontando para ela.
 
-Quando o plugin estiver no catálogo da comunidade do Orca, instale por lá. Até lá, instale pelo repositório Git:
+Instale pelo catálogo da comunidade do Orca, ou pelo repositório Git:
 
 ```sh
 orca plugin install AndreLucasrs/orca-software-factory-plugin

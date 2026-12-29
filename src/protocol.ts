@@ -76,6 +76,8 @@ export type RepoInfo = {
 
 export type Overview = {
   repos: RepoInfo[]
+  /** Every local git project open in Orca (for `factory init` in the empty state). */
+  projects: { path: string; name: string; initialized: boolean }[]
   jobs: JobSummary[]
   /** Muda quando algum job.json muda: o painel só redesenha quando ela muda. */
   signature: string
@@ -84,11 +86,29 @@ export type Overview = {
 
 export type FactoryType = { type: string; file: string }
 
+/** uiLang: idioma das mensagens do CLI (`--ui-lang`), o mesmo do painel. */
 export type CommandInput =
   /** lang: idioma dos artefatos (`factory run --lang`); ausente = padrão da fábrica. */
-  | { kind: 'run'; repo: string; type: string; card: string; lang?: string }
+  | { kind: 'run'; repo: string; type: string; card: string; lang?: string; uiLang?: string }
   /** force: `factory resume --force`, para um job running cujo processo morreu. */
-  | { kind: 'resume'; repo: string; job: string; answer?: string; info?: string; force?: boolean }
+  | { kind: 'resume'; repo: string; job: string; answer?: string; info?: string; force?: boolean; uiLang?: string }
+  /** `factory init <repo>`: instala factory/checks.sh e factory.conf no repo (não faz commit). */
+  | { kind: 'init'; repo: string; uiLang?: string }
+  /** `npm install -g <pacote>` do factory ou do delivery-lens. */
+  | { kind: 'install'; tool: 'factory' | 'delivery-lens' }
+
+export type SetupItemId = 'factory' | 'node' | 'deliveryLens' | 'orchestration' | 'git'
+/** old: Node abaixo de 24; disabled: orquestração desligada; error: achou, mas falhou; unknown: não deu para saber. */
+export type SetupState = 'ok' | 'missing' | 'old' | 'disabled' | 'error' | 'unknown'
+export type SetupItem = { id: SetupItemId; state: SetupState; required: boolean; detail?: string }
+export type SetupStatus = {
+  items: SetupItem[]
+  /** Todo item obrigatório está ok. */
+  ready: boolean
+  /** factoryCommand é o padrão (`factory`): depois do npm install -g ele passa a valer. */
+  defaultCommand: boolean
+  checkedAt: number
+}
 
 /** language: idioma da interface do painel, "auto" (o do Orca) ou um código (pt, en, es, de, fr, zh, ja). */
 export type Config = { factoryCommand: string; setupCommand: string; language: string }
@@ -118,12 +138,17 @@ declare module 'orca' {
       output: { line: string; display: string; terminalId: string | null; via: string }
     }
     'factory.config': { input: Partial<Config> | undefined; output: Config }
+    /** Setup check: factory, Node >= 24, delivery-lens (opcional), orquestração do Orca e git. */
+    'factory.setup': { input: undefined; output: SetupStatus }
     /** Pede aos painéis abertos que mostrem um job (ou a lista, sem id). */
-    'factory.show': { input: { repo?: string; id?: string; view?: 'list' | 'new' }; output: { posted: boolean } }
+    'factory.show': {
+      input: { repo?: string; id?: string; view?: 'list' | 'new'; setup?: boolean }
+      output: { posted: boolean }
+    }
   }
   interface PluginPanelEvents {
     /** As configurações mudaram (na tela de Settings ou por factory.config). */
     'factory.config': Config
-    'factory.show': { repo?: string; id?: string; view?: 'list' | 'new' }
+    'factory.show': { repo?: string; id?: string; view?: 'list' | 'new'; setup?: boolean }
   }
 }

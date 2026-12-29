@@ -12,6 +12,7 @@ import {
   Heading,
   IconButton,
   KeyValue,
+  Link,
   List,
   ListItem,
   plugin,
@@ -27,7 +28,7 @@ import {
   type PanelContext
 } from 'orca'
 import { LANG_NAMES, LANGS, pickLang, strings, type T } from './lib/i18n'
-import type { CommandInput, FactoryType, JobDetail, JobSummary, Overview, Tone } from './protocol'
+import type { CommandInput, FactoryType, JobDetail, JobSummary, Overview, SetupItem, SetupStatus, Tone } from './protocol'
 
 type View = { kind: 'list' } | { kind: 'job'; repo: string; id: string } | { kind: 'new' }
 type Notice = { tone: 'success' | 'danger' | 'warning' | 'neutral'; text: string; code?: string } | null
@@ -60,13 +61,32 @@ const now = atom(Date.now())
 /** run/resume recém-enviados: key = repo + job (ou "run" + repo), com o que havia antes. */
 type Lock = { key: string; updatedAt: number | null; jobCount: number | null; until: number }
 const locks = atom<Lock[]>([])
+// Setup check
+const setupStatus = atom<SetupStatus | null>(null)
+const setupError = atom<string | null>(null)
+const setupChecking = atom(false)
+/** Mostrar o cartão mesmo com tudo ok (botão do cabeçalho ou factory.show { setup: true }). */
+const setupForced = atom(false)
+/** Só o opcional (delivery-lens) falta e a pessoa escondeu o cartão nesta sessão. */
+const setupHidden = atom(false)
+/** Depois de mandar um npm install -g: a ferramenta cuja instalação o painel está esperando. */
+const installWatch = atom<'factory' | 'delivery-lens' | null>(null)
+/** Projeto escolhido para `factory init` no "como começar". */
+const initRepo = atom('')
 
 /** As strings no idioma atual (lê langSetting: quem chama redesenha quando ele muda). */
 function useT(): T {
   return strings(pickLang(read(langSetting), env.locale))
 }
 
-const lockKey = (input: CommandInput) => (input.kind === 'run' ? `run\0${input.repo}` : `${input.repo}\0${input.job}`)
+const lockKey = (input: CommandInput) =>
+  input.kind === 'run'
+    ? `run\0${input.repo}`
+    : input.kind === 'resume'
+      ? `${input.repo}\0${input.job}`
+      : input.kind === 'init'
+        ? `init\0${input.repo}`
+        : `install\0${input.tool}`
 
 function isLocked(key: string): boolean {
   read(now)
@@ -82,6 +102,7 @@ function pruneLocks(): void {
   const t = Date.now()
   const keep = list.filter((l) => {
     if (l.until <= t) return false
+    if (l.key.startsWith('init\0') || l.key.startsWith('install\0')) return true
     if (l.key.startsWith('run\0')) {
       const repo = o?.repos.find((r) => `run\0${r.path}` === l.key)
       return !(repo && l.jobCount !== null && repo.jobCount > l.jobCount)
@@ -100,7 +121,7 @@ function lockAfterLaunch(input: CommandInput): void {
   let jobCount: number | null = null
   if (input.kind === 'resume') {
     updatedAt = j && j.repo === input.repo && j.id === input.job ? j.updatedAt : o?.jobs.find((x) => x.repo === input.repo && x.id === input.job)?.updatedAt ?? null
-  } else jobCount = o?.repos.find((r) => r.path === input.repo)?.jobCount ?? 0
+  } else if (input.kind === 'run') jobCount = o?.repos.find((r) => r.path === input.repo)?.jobCount ?? 0
   const key = lockKey(input)
   set(locks, [...read(locks).filter((l) => l.key !== key), { key, updatedAt, jobCount, until: Date.now() + LOCK_MS }])
   setTimeout(() => {
@@ -190,8 +211,14 @@ function withInfo(input: Extract<CommandInput, { kind: 'resume' }>): CommandInpu
   return info ? { ...input, info } : input
 }
 
+/** As mensagens do CLI no idioma do painel (`--ui-lang`); o npm install não é da fábrica. */
+function withUiLang(input: CommandInput): CommandInput {
+  return input.kind === 'install' ? input : { ...input, uiLang: useT().lang }
+}
+
 /** Primeiro passo de qualquer ação que roda a fábrica: mostra o comando e pede confirmação. */
-async function ask(input: CommandInput, label: string): Promise<void> {
+async function ask(raw: CommandInput, label: string): Promise<void> {
+  const input = withUiLang(raw)
   try {
     const p = await plugin.request('factory.preview', input)
     set(confirm, { input, display: p.display, label })
@@ -212,6 +239,8 @@ async function launch(): Promise<void> {
     set(notice, { tone: 'success', text: useT().sent, code: r.display })
     if (c.input.kind === 'run') set(newCard, '')
     if (c.input.kind === 'resume') set(infoText, '')
+    if (c.input.kind === 'install') watchInstall(c.input.tool)
+    if (c.input.kind === 'init') void refresh(true)
   } catch (e) {
     set(notice, { tone: 'danger', text: msg(e) })
   } finally {
@@ -242,6 +271,43 @@ async function loadTypes(repo: string): Promise<void> {
   }
 }
 
+async function checkSetup(quiet = false): Promise<void> {
+  if (!quiet) set(setupChecking, true)
+  try {
+    set(setupStatus, await plugin.request('factory.setup'))
+    set(setupError, null)
+  } catch (e) {
+    set(setupError, msg(e))
+  } finally {
+    if (!quiet) set(setupChecking, false)
+  }
+}
+
+const WATCH_MS = 6000
+const WATCH_TRIES = 50
+let watchTimer: ReturnType<typeof setInterval> | null = null
+
+function stopWatch(): void {
+  if (watchTimer) clearInterval(watchTimer)
+  watchTimer = null
+  set(installWatch, null)
+}
+
+/** O npm install roda no terminal; o painel verifica de novo até a ferramenta aparecer (ou ~5 min). */
+function watchInstall(tool: 'factory' | 'delivery-lens'): void {
+  stopWatch()
+  set(installWatch, tool)
+  const id = tool === 'factory' ? 'factory' : 'deliveryLens'
+  let tries = 0
+  watchTimer = setInterval(() => {
+    tries++
+    void checkSetup(true).then(() => {
+      const item = read(setupStatus)?.items.find((i) => i.id === id)
+      if (item?.state === 'ok' || tries >= WATCH_TRIES) stopWatch()
+    })
+  }, WATCH_MS)
+}
+
 async function loadConfig(): Promise<void> {
   try {
     const c = await plugin.request('factory.config')
@@ -252,6 +318,7 @@ async function loadConfig(): Promise<void> {
 export function setup(ctx: PanelContext): void {
   void loadConfig()
   void refresh(true)
+  void checkSetup()
   ctx.subscriptions.push(
     plugin.on('factory.config', (c) => set(langSetting, c.language ?? 'auto'))
   )
@@ -260,6 +327,10 @@ export function setup(ctx: PanelContext): void {
       if (p.repo && p.id) void openJob({ repo: p.repo, id: p.id })
       else if (p.view === 'new') void startNew()
       else back()
+      if (p.setup) {
+        set(setupForced, true)
+        void checkSetup()
+      }
     })
   )
   const timer = setInterval(() => {
@@ -270,7 +341,7 @@ export function setup(ctx: PanelContext): void {
     set(now, Date.now())
     pruneLocks()
   }, CLOCK_MS)
-  ctx.subscriptions.push({ dispose: () => clearInterval(timer) }, { dispose: () => clearInterval(clock) })
+  ctx.subscriptions.push({ dispose: () => clearInterval(timer) }, { dispose: () => clearInterval(clock) }, { dispose: stopWatch })
 }
 
 // ------------------------------------------------------------------ telas
@@ -290,6 +361,19 @@ function Header({ title, onBack }: { title: string; onBack?: () => void }) {
       </Row>
       <Row gap="xs">
         <IconButton icon="refresh" label={t.refresh} variant="ghost" size="sm" onPress={() => refresh(true)} />
+        {onBack ? null : (
+          <IconButton
+            icon="wrench"
+            label={t.setupTitle}
+            variant="ghost"
+            size="sm"
+            onPress={() => {
+              set(setupForced, !read(setupForced))
+              set(setupHidden, false)
+              if (read(setupForced)) void checkSetup()
+            }}
+          />
+        )}
         {onBack ? null : <IconButton icon="add" label={t.newJob} variant="ghost" size="sm" onPress={startNew} />}
       </Row>
     </Row>
@@ -309,10 +393,10 @@ function NoticeView() {
   )
 }
 
-function ConfirmView() {
+function ConfirmView({ kinds = ['run', 'resume'] }: { kinds?: CommandInput['kind'][] }) {
   const c = read(confirm)
   const t = useT()
-  if (!c) return null
+  if (!c || !kinds.includes(c.input.kind)) return null
   return (
     <Callout tone="accent" title={c.label}>
       <Stack gap="sm">
@@ -347,7 +431,7 @@ function JobList() {
         </Callout>
       ))}
       {withJobs.length === 0 ? (
-        <EmptyState icon="hammer" title={t.emptyTitle} description={t.emptyDescription} />
+        <StartGuide o={o} />
       ) : (
         withJobs.map((r) => (
           <Stack key={r.path} gap="xs">
@@ -378,6 +462,186 @@ function JobList() {
         ))
       )}
     </Stack>
+  )
+}
+
+const STATE_TONE: Record<SetupItem['state'], Tone> = {
+  ok: 'success',
+  missing: 'danger',
+  old: 'danger',
+  disabled: 'warning',
+  error: 'danger',
+  unknown: 'warning'
+}
+
+/** O que fazer com um item que não está ok: texto e, quando dá, o botão que instala. */
+function SetupFix({ item, s }: { item: SetupItem; s: SetupStatus }) {
+  const t = useT()
+  if (item.state === 'ok') return null
+  const nodeOk = s.items.find((i) => i.id === 'node')?.state === 'ok'
+  const install = (tool: 'factory' | 'delivery-lens', label: string) => (
+    <Button
+      size="sm"
+      tone="accent"
+      icon="download"
+      disabled={isLocked(`install\0${tool}`) || read(installWatch) === tool}
+      onPress={() => ask({ kind: 'install', tool }, t.fmt(t.installConfirm, { tool }))}
+    >
+      {label}
+    </Button>
+  )
+  const hint = (text: string) => (
+    <Text size="xs" muted>
+      {text}
+    </Text>
+  )
+  switch (item.id) {
+    case 'factory':
+      if (item.state === 'error') return hint(t.fmt(t.factoryErrorHint, { detail: item.detail || '?' }))
+      return (
+        <Stack gap="xs">
+          {nodeOk ? hint(t.factoryMissingHint) : hint(t.factoryNeedsNode)}
+          {s.defaultCommand ? null : hint(t.factoryCustomHint)}
+          {nodeOk ? install('factory', t.installFactory) : null}
+        </Stack>
+      )
+    case 'deliveryLens':
+      return (
+        <Stack gap="xs">
+          {hint(t.lensHint)}
+          {nodeOk ? install('delivery-lens', t.installLens) : null}
+        </Stack>
+      )
+    case 'node':
+      return (
+        <Stack gap="xs">
+          {hint(item.state === 'old' ? t.fmt(t.nodeOldHint, { version: item.detail || '?' }) : t.nodeMissingHint)}
+          {hint(t.nodeManagerHint)}
+          <Link href="https://nodejs.org/en/download">nodejs.org</Link>
+        </Stack>
+      )
+    case 'orchestration':
+      return hint(item.state === 'disabled' ? t.orchestrationHint : t.fmt(t.orchestrationUnknown, { detail: item.detail || '?' }))
+    case 'git':
+      return hint(t.gitHint)
+  }
+}
+
+function SetupCard() {
+  const t = useT()
+  const s = read(setupStatus)
+  const err = read(setupError)
+  const checking = read(setupChecking)
+  const forced = read(setupForced)
+  if (!s) {
+    if (err) return <Callout tone="danger" title={t.setupTitle}>{err}</Callout>
+    return forced ? <Skeleton lines={3} label={t.checking} /> : null
+  }
+  const allOk = s.items.every((i) => i.state === 'ok')
+  if (!forced && (allOk || (s.ready && read(setupHidden)))) return null
+  const watching = read(installWatch)
+  return (
+    <Callout tone={s.ready ? (allOk ? 'success' : 'neutral') : 'warning'} title={s.ready ? t.setupReadyTitle : t.setupTitle} icon="wrench">
+      <Stack gap="sm">
+        <Text size="sm">{s.ready ? (allOk ? t.setupAllOk : t.setupOptionalMissing) : t.setupIntro}</Text>
+        <List label={t.setupTitle}>
+          {/* Pronto e sem pedido: só o que falta (o opcional); senão, tudo */}
+          {s.items
+            .filter((item) => forced || !s.ready || item.state !== 'ok')
+            .map((item) =>
+              item.state === 'ok' ? (
+                <ListItem key={item.id} icon="check" title={(t.setupItem as Record<string, string> | undefined)?.[item.id] ?? item.id} description={item.detail} />
+              ) : (
+                <ListItem key={item.id} icon={item.required ? 'error' : 'info'} title={(t.setupItem as Record<string, string> | undefined)?.[item.id] ?? item.id}>
+                  <Stack gap="xs">
+                    <Row gap="xs" align="center">
+                      <Badge tone={item.required ? STATE_TONE[item.state] : 'neutral'}>{(t.setupState as Record<string, string> | undefined)?.[item.state] ?? item.state}</Badge>
+                    </Row>
+                    <SetupFix item={item} s={s} />
+                  </Stack>
+                </ListItem>
+              )
+            )}
+        </List>
+        <ConfirmView kinds={['install']} />
+        {watching ? (
+          <Text size="xs" muted>
+            {t.fmt(t.installWatching, { tool: watching })}
+          </Text>
+        ) : null}
+        <Row gap="xs" wrap>
+          <Button size="sm" variant="outline" icon="refresh" disabled={checking} onPress={() => checkSetup()}>
+            {checking ? t.checking : t.checkAgain}
+          </Button>
+          {s.ready ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                set(setupForced, false)
+                set(setupHidden, true)
+              }}
+            >
+              {t.hideSetup}
+            </Button>
+          ) : null}
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+/** Nenhum job ainda: os três passos até o primeiro, com `factory init` num projeto do Orca. */
+function StartGuide({ o }: { o: Overview }) {
+  const t = useT()
+  const projects = o.projects ?? []
+  const pending = projects.filter((p) => !p.initialized)
+  const ready = o.repos.some((r) => r.initialized)
+  const chosen = pending.some((p) => p.path === read(initRepo)) ? read(initRepo) : pending[0]?.path ?? ''
+  const name = pending.find((p) => p.path === chosen)?.name ?? ''
+  return (
+    <Callout tone="neutral" title={t.startTitle} icon="rocket">
+      <Stack gap="sm">
+        <Text size="sm">{t.startIntro}</Text>
+        <Text size="sm" weight="medium">
+          {t.startStep1}
+        </Text>
+        <Text size="xs" muted>
+          {t.startStep1Hint}
+        </Text>
+        {pending.length ? (
+          <Stack gap="xs">
+            <Select label={t.project} value={chosen} options={pending.map((p) => ({ value: p.path, label: p.name }))} onChange={(v) => set(initRepo, v)} />
+            <Button
+              size="sm"
+              tone="accent"
+              icon="terminal"
+              disabled={!chosen || isLocked(`init\0${chosen}`)}
+              onPress={() => ask({ kind: 'init', repo: chosen }, t.fmt(t.initConfirm, { repo: name }))}
+            >
+              {t.initButton}
+            </Button>
+          </Stack>
+        ) : projects.length ? null : (
+          <Text size="xs" muted>
+            {t.noProjects}
+          </Text>
+        )}
+        <ConfirmView kinds={['init']} />
+        <Text size="sm" weight="medium">
+          {t.startStep2}
+        </Text>
+        <Code block>{'git add factory .gitignore\ngit commit -m "chore: add the software factory"'}</Code>
+        <Text size="sm" weight="medium">
+          {t.startStep3}
+        </Text>
+        {ready ? (
+          <Button size="sm" icon="add" onPress={startNew}>
+            {t.newJob}
+          </Button>
+        ) : null}
+      </Stack>
+    </Callout>
   )
 }
 
@@ -644,6 +908,7 @@ export default function Panel() {
       {v.kind === 'list' ? (
         <Stack gap="md">
           <Header title={t.title} />
+          <SetupCard />
           <NoticeView />
           <JobList />
         </Stack>

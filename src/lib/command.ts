@@ -46,12 +46,26 @@ export const LANG_CODE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/
 
 export type ArgFiles = { cardFile?: string; infoFile?: string }
 
+/** As entradas que viram `factory ...` (o install vira `npm install -g`, em src/lib/setup.ts). */
+export type FactoryInput = Exclude<CommandInput, { kind: 'install' }>
+
+/** Idiomas de interface do CLI (`--ui-lang`); outro código não vai para a linha. */
+export const UI_LANGS = ['pt', 'en', 'es', 'de', 'fr', 'zh', 'ja']
+
+function withUiLang(args: string[], uiLang: string | undefined): string[] {
+  const l = uiLang?.trim()
+  if (!l) return args
+  if (!UI_LANGS.includes(l)) throw new CommandError(`Idioma de interface inválido: ${l}`)
+  return [...args, '--ui-lang', l]
+}
+
 /**
  * Os argumentos de `factory ...` (sem o prefixo do executável).
  * Card, info e answer vão no formato `--opção=valor`: um valor que começa com "-" seria lido como
  * outra opção pelo parseArgs (strict) da fábrica.
  */
-export function factoryArgs(input: CommandInput, opts: ArgFiles = {}): string[] {
+export function factoryArgs(input: FactoryInput, opts: ArgFiles = {}): string[] {
+  if (input.kind === 'init') return withUiLang(['init', need(input.repo, 'O repo')], input.uiLang)
   if (input.kind === 'run') {
     const type = need(input.type, 'O tipo')
     const card = opts.cardFile ?? need(input.card, 'O card')
@@ -61,7 +75,7 @@ export function factoryArgs(input: CommandInput, opts: ArgFiles = {}): string[] 
       if (!LANG_CODE.test(lang)) throw new CommandError(`Código de idioma inválido: ${lang}`)
       args.push('--lang', lang)
     }
-    return args
+    return withUiLang(args, input.uiLang)
   }
   const args = ['resume', need(input.job, 'O job'), '--repo', need(input.repo, 'O repo')]
   const answer = input.answer?.trim()
@@ -71,7 +85,7 @@ export function factoryArgs(input: CommandInput, opts: ArgFiles = {}): string[] 
   if (opts.infoFile) args.push('--info-file', opts.infoFile)
   else if (info) args.push(`--info=${info}`)
   if (input.force) args.push('--force')
-  return args
+  return withUiLang(args, input.uiLang)
 }
 
 /** Info longa ou com quebra de linha vai por arquivo (`--info-file`), como o card longo. */
@@ -86,7 +100,7 @@ export function infoNeedsFile(info: string | undefined): boolean {
  * comandos de shell que a própria pessoa escreveu, como `node ~/fabrica/bin/factory.js`).
  */
 export function terminalLine(
-  input: CommandInput,
+  input: FactoryInput,
   cfg: { factoryCommand: string; setupCommand?: string },
   opts: ArgFiles = {}
 ): string {

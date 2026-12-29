@@ -1,9 +1,18 @@
 {
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "software-factory",
   "name": "Software Factory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Software factory panel for Orca: jobs, stages, artifacts, the visual report, pending decisions and new jobs, run in an Orca terminal.",
+  "repository": "https://github.com/AndreLucasrs/orca-software-factory-plugin",
+  "homepage": "https://github.com/AndreLucasrs/orca-software-factory-plugin",
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "The Software Factory panel: the first-run setup check with install buttons, the how-to-start steps and a list of factory jobs"
+  },
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -24,7 +33,7 @@
       {
         "key": "factoryCommand",
         "title": "Factory command",
-        "description": "How to call the factory CLI in the terminal, e.g. `factory` (after npm install -g) or `node /path/to/orca-software-factory/bin/factory.js`.",
+        "description": "How to call the factory CLI in the terminal: `factory` after `npm install -g github:AndreLucasrs/orca-software-factory` (the panel offers to run it), or `node /path/to/orca-software-factory/bin/factory.js`.",
         "type": "string",
         "default": "factory"
       },
@@ -66,6 +75,26 @@
     },
     {
       "kind": "settings:own"
+    }
+  ],
+  "screenshots": [
+    {
+      "path": "images/screenshot-first-run.png",
+      "alt": "First run: the setup check lists the factory CLI as missing with an Install factory button, and How to start offers factory init for a project",
+      "caption": "First run: setup check and factory init",
+      "theme": "dark"
+    },
+    {
+      "path": "images/screenshot-jobs.png",
+      "alt": "The job list of a project in English and in Japanese, with running, decision pending, approved and needs information jobs",
+      "caption": "Jobs at a glance, in seven languages",
+      "theme": "dark"
+    },
+    {
+      "path": "images/screenshot-light.png",
+      "alt": "The setup check and the job list in the light Orca theme",
+      "caption": "Light theme",
+      "theme": "light"
     }
   ]
 }

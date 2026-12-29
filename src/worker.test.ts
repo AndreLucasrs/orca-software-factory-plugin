@@ -1,5 +1,5 @@
 // O worker de verdade (src/worker.ts) sobre um host falso e um repo temporário com o job do sandbox.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -236,4 +236,65 @@ test('run com --lang escolhido no painel', async () => {
   const p = await w.request('factory.preview', { kind: 'run', repo, type: 'feature', card: 'Card', lang: 'de' })
   assert.equal(p.line, `cd ${repo} && factory run --type feature --card=Card --repo ${repo} --lang de`)
   await w.deactivate()
+})
+
+test('init e install: preview com --ui-lang; init no repo, install sem repo; overview lista os projetos', async () => {
+  const fresh = realpathSync(mkdtempSync(join(tmpdir(), 'sf-plugin-')))
+  dirs.push(fresh)
+  const repo = join(fresh, 'novo repo')
+  mkdirSync(repo)
+  const h = host([repo])
+  const w = await mountWorker(main, { host: h })
+  const o = await w.request('factory.overview')
+  assert.deepEqual(o.repos, [])
+  assert.deepEqual(o.projects.map((p) => [p.name, p.initialized]), [['novo repo', false], ['sem-fabrica', false]])
+  const init = await w.request('factory.launch', { kind: 'init', repo, uiLang: 'es' })
+  assert.equal(init.line, `cd '${repo}' && factory init '${repo}' --ui-lang es`)
+  assert.deepEqual(h.callsOf('terminal.create').at(-1), { workspaceId: 'ws0', title: 'factory init novo repo', command: init.line })
+  // só projetos do Orca
+  await assert.rejects(w.request('factory.preview', { kind: 'init', repo: '/tmp/qualquer' }), /projeto aberto/)
+  await w.request('factory.config', { setupCommand: 'eval "$(fnm env)" && fnm use 24 >/dev/null' })
+  const inst = await w.request('factory.launch', { kind: 'install', tool: 'delivery-lens' })
+  assert.equal(inst.line, 'eval "$(fnm env)" && fnm use 24 >/dev/null && npm install -g github:AndreLucasrs/delivery-lens')
+  assert.deepEqual(h.callsOf('terminal.create').at(-1), { workspaceId: 'ws0', title: 'npm install -g delivery-lens', command: inst.line })
+  await assert.rejects(w.request('factory.preview', { kind: 'install', tool: 'left-pad' } as never), /tool/)
+  // depois do factory init (checks.sh), o repo entra em repos e a assinatura muda
+  mkdirSync(join(repo, 'factory'))
+  writeFileSync(join(repo, 'factory', 'checks.sh'), '#!/bin/bash\n')
+  const o2 = await w.request('factory.overview')
+  assert.equal(o2.repos.length, 1)
+  assert.notEqual(o2.signature, o.signature)
+  await w.deactivate()
+})
+
+test('setup: roda os scripts com o comando configurado e lê a orquestração pelo CLI do Orca', async () => {
+  const bin = realpathSync(mkdtempSync(join(tmpdir(), 'sf-bin-')))
+  dirs.push(bin)
+  const fake = join(bin, 'fake-factory')
+  writeFileSync(fake, '#!/bin/sh\necho "factory — usage"\n')
+  chmodSync(fake, 0o755)
+  const orca = join(bin, 'fake-orca')
+  writeFileSync(orca, '#!/bin/sh\necho \'{"ok":false,"error":{"code":"orchestration_disabled","message":"Enable orchestration in Settings → Experimental"}}\'\nexit 1\n')
+  chmodSync(orca, 0o755)
+  const prev = process.env.ORCA_CLI
+  process.env.ORCA_CLI = orca
+  const w = await mountWorker(main, { host: host([]) })
+  try {
+    await w.request('factory.config', { factoryCommand: fake, setupCommand: '' })
+    const s = await w.request('factory.setup')
+    const by = Object.fromEntries(s.items.map((i) => [i.id, i]))
+    assert.deepEqual(Object.keys(by).sort(), ['deliveryLens', 'factory', 'git', 'node', 'orchestration'])
+    assert.equal(by.factory.state, 'ok')
+    assert.equal(by.git.state, 'ok')
+    assert.equal(by.orchestration.state, 'disabled')
+    assert.equal(by.deliveryLens.required, false)
+    assert.equal(s.ready, false)
+    assert.equal(s.defaultCommand, false)
+    await w.request('factory.config', { factoryCommand: join(bin, 'nao-existe') })
+    assert.equal((await w.request('factory.setup')).items.find((i) => i.id === 'factory')?.state, 'missing')
+  } finally {
+    if (prev === undefined) delete process.env.ORCA_CLI
+    else process.env.ORCA_CLI = prev
+    await w.deactivate()
+  }
 })

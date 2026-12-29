@@ -7,9 +7,21 @@ import { randomUUID } from 'node:crypto'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { CommandError, displayLine, INLINE_CARD_LIMIT, infoNeedsFile, shellQuote, terminalLine } from './lib/command'
+import { CommandError, displayLine, INLINE_CARD_LIMIT, infoNeedsFile, shellQuote, terminalLine, type FactoryInput } from './lib/command'
 import { detail, isSafeJobId, sortJobs, summarize, type ProcessProbe } from './lib/jobs'
-import type { CommandInput, Config, FactoryType, JobSummary, Overview, RepoInfo } from './protocol'
+import {
+  checkDeliveryLens,
+  checkFactory,
+  checkGit,
+  checkNode,
+  checkOrchestration,
+  installLine,
+  isReady,
+  isTool,
+  setupScripts,
+  type RunResult
+} from './lib/setup'
+import type { CommandInput, Config, FactoryType, JobSummary, Overview, RepoInfo, SetupStatus } from './protocol'
 
 type Project = { path: string; name: string; workspaceId: string | null }
 
@@ -105,13 +117,17 @@ export function readRepoJobs(repo: string, repoName: string, probe: ProcessProbe
   return { jobs, sig }
 }
 
-function run(cmd: string, args: string[], timeoutMs: number): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function run(cmd: string, args: string[], timeoutMs: number): Promise<RunResult> {
   return new Promise((done) => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: process.env }, (err, stdout, stderr) =>
-      done({ ok: !err, stdout: String(stdout), stderr: String(stderr || (err ? err.message : '')) })
-    )
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: process.env }, (err, stdout, stderr) => {
+      const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : null) : 0
+      done({ ok: !err, code, stdout: String(stdout), stderr: String(stderr || (err ? err.message : '')) })
+    })
   })
 }
+
+/** Roda um script no shell de login da pessoa (o mesmo PATH de um terminal do Orca). */
+const shellRun = (script: string, timeoutMs = 20_000) => run(process.env.SHELL || '/bin/zsh', ['-lc', script], timeoutMs)
 
 const ORCA_BIN_FALLBACK = '/Applications/Orca.app/Contents/Resources/bin/orca'
 function orcaCli(args: string[], timeoutMs = 20_000) {
@@ -179,11 +195,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     return r.ok ? { ok: true, via: 'orca file open' } : { ok: false, via: 'orca file open', error: r.stderr.trim().slice(0, 500) }
   }
 
-  async function line(input: CommandInput): Promise<{ line: string; display: string; cfg: Config; p: Project }> {
-    if (!input || (input.kind !== 'run' && input.kind !== 'resume')) fail('invalid_params', 'kind deve ser run ou resume')
-    const p = await project(input.repo)
+  async function line(input: CommandInput): Promise<{ line: string; display: string; cfg: Config; p: Project | null }> {
+    if (!input || !['run', 'resume', 'init', 'install'].includes(input.kind)) fail('invalid_params', 'kind deve ser run, resume, init ou install')
     const cfg = await config()
-    const norm = { ...input, repo: p.path } as CommandInput
+    if (input.kind === 'install') {
+      if (!isTool(input.tool)) fail('invalid_params', 'tool deve ser factory ou delivery-lens')
+      const l = installLine(input.tool, cfg)
+      return { line: l, display: displayLine(l, homedir()), cfg, p: null }
+    }
+    const p = await project(input.repo)
+    const norm = { ...input, repo: p.path } as FactoryInput
     if (norm.kind === 'resume') {
       const dir = jobDir(p, norm.job)
       if (norm.answer) {
@@ -213,6 +234,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   } catch {}
 
+  // Setup check: tudo em paralelo; uma checagem por vez (o painel pede ao abrir e em "Verificar de novo").
+  let setupInFlight: Promise<SetupStatus> | null = null
+  async function setupCheck(): Promise<SetupStatus> {
+    const cfg = await config()
+    const s = setupScripts(cfg)
+    const [factory, node, lens, git, orch] = await Promise.all([
+      shellRun(s.factory),
+      shellRun(s.node),
+      shellRun(s.deliveryLens),
+      shellRun(s.git),
+      orcaCli(['orchestration', 'run-list', '--json'], 15_000)
+    ])
+    const items = [checkFactory(factory), checkNode(node), checkOrchestration(orch), checkGit(git), checkDeliveryLens(lens)]
+    return { items, ready: isReady(items), defaultCommand: cfg.factoryCommand.trim() === 'factory', checkedAt: Date.now() }
+  }
+  orca.panels.handle('factory.setup', async () => {
+    if (!setupInFlight) setupInFlight = setupCheck().finally(() => (setupInFlight = null))
+    return setupInFlight
+  })
+
   orca.panels.handle('factory.overview', async () => {
     const errors: string[] = []
     let list: Project[] = []
@@ -224,15 +265,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     const repos: RepoInfo[] = []
     let jobs: JobSummary[] = []
     const sig: string[] = []
+    const all: Overview['projects'] = []
     for (const p of list) {
       const initialized = existsSync(join(p.path, 'factory', 'checks.sh'))
+      all.push({ path: p.path, name: p.name, initialized })
       const r = readRepoJobs(p.path, p.name)
       if (!initialized && !r.jobs.length) continue
       repos.push({ path: p.path, name: p.name, workspaceId: p.workspaceId, initialized, jobCount: r.jobs.length })
       jobs = jobs.concat(r.jobs)
       sig.push(...r.sig)
     }
-    const overview: Overview = { repos, jobs: sortJobs(jobs), signature: sig.sort().join('|'), errors }
+    // Projetos com factory init entram na assinatura: o painel sai do "como começar" sozinho.
+    sig.push(...all.filter((x) => x.initialized).map((x) => `init:${x.path}`))
+    const overview: Overview = { repos, projects: all, jobs: sortJobs(jobs), signature: sig.sort().join('|'), errors }
     return overview
   })
 
@@ -310,14 +355,24 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('factory.launch', async (input) => {
     const l = await line(input)
-    const title = input.kind === 'run' ? `factory run ${input.type}` : `factory resume ${input.job}`
+    const title =
+      input.kind === 'run'
+        ? `factory run ${input.type}`
+        : input.kind === 'resume'
+          ? `factory resume ${input.job}`
+          : input.kind === 'init'
+            ? `factory init ${l.p?.name ?? ''}`
+            : `npm install -g ${input.tool}`
     // `factory run/resume` precisa rodar num terminal do Orca: a Run fica com o ORCA_TERMINAL_HANDLE dele.
-    if (l.p.workspaceId && orca.host.has('terminal.create')) {
-      const { terminalId } = await orca.host.call('terminal.create', { workspaceId: l.p.workspaceId, title, command: l.line })
+    // O install não tem repo: vai no workspace de qualquer projeto aberto (ou no ativo).
+    const workspaceId = l.p ? l.p.workspaceId : ((await projects().catch(() => [])).find((x) => x.workspaceId)?.workspaceId ?? null)
+    if (workspaceId && orca.host.has('terminal.create')) {
+      const { terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command: l.line })
       if (orca.host.has('terminal.focus')) await orca.host.call('terminal.focus', { terminalId }).catch(() => {})
       return { line: l.line, display: l.display, terminalId, via: 'terminal.create' }
     }
-    const r = await orcaCli(['terminal', 'create', '--worktree', `path:${l.p.path}`, '--title', title, '--command', l.line, '--focus', '--json'])
+    const worktree = l.p ? `path:${l.p.path}` : 'active'
+    const r = await orcaCli(['terminal', 'create', '--worktree', worktree, '--title', title, '--command', l.line, '--focus', '--json'])
     if (!r.ok) fail('action_failed', `Não consegui abrir o terminal: ${r.stderr.trim().slice(0, 300)}`)
     let terminalId: string | null = null
     try {
@@ -327,7 +382,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('factory.show', async (input) => {
-    const payload: { repo?: string; id?: string; view?: 'list' | 'new' } = {}
+    const payload: { repo?: string; id?: string; view?: 'list' | 'new'; setup?: boolean } = {}
     if (input?.repo && input?.id) {
       const p = await project(input.repo)
       jobDir(p, input.id)
@@ -335,6 +390,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       payload.id = input.id
     } else if (input?.view === 'new') payload.view = 'new'
     else payload.view = 'list'
+    if (input?.setup === true) payload.setup = true
     orca.panels.post('factory.show', payload)
     return { posted: true }
   })

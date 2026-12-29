@@ -3,7 +3,7 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import { detail, summarize } from './lib/jobs'
 import { SANDBOX_FILES, sandboxJob } from '../test/fixtures'
-import type { CommandInput } from './protocol'
+import type { CommandInput, SetupStatus } from './protocol'
 
 const repo = '/repos/factory-sandbox'
 const ctx = { repo, repoName: 'factory-sandbox', dirName: 'adicionar-capitalize-em-src-strings-js', mtimeMs: 1 }
@@ -11,16 +11,25 @@ const ctx = { repo, repoName: 'factory-sandbox', dirName: 'adicionar-capitalize-
 // Os testes antigos rodam em pt-BR (o painel segue o idioma do Orca quando language = auto).
 const PT = { locale: 'pt-BR' }
 
+const READY: SetupStatus = {
+  items: (['factory', 'node', 'orchestration', 'git', 'deliveryLens'] as const).map((id) => ({ id, state: 'ok' as const, required: id !== 'deliveryLens' })),
+  ready: true,
+  defaultCommand: true,
+  checkedAt: 1
+}
+
 function requests(job: Record<string, unknown>, launched: CommandInput[] = [], language = 'auto') {
   return {
     'factory.overview': () => ({
       repos: [{ path: repo, name: 'factory-sandbox', workspaceId: 'ws0', initialized: true, jobCount: 1 }],
+      projects: [{ path: repo, name: 'factory-sandbox', initialized: true }],
       jobs: [summarize(job, ctx)!],
       signature: `x${String(job.updatedAt)}${String(job.status)}`,
       errors: []
     }),
     'factory.job': () => detail(job, { ...ctx, files: SANDBOX_FILES }),
     'factory.config': () => ({ factoryCommand: 'factory', setupCommand: '', language }),
+    'factory.setup': () => READY,
     'factory.preview': (input: CommandInput) => ({ line: `factory ${input.kind}`, display: `factory ${input.kind} ${input.kind === 'resume' ? input.answer ?? '' : ''}`.trim() }),
     'factory.launch': (input: CommandInput) => {
       launched.push(input)
@@ -65,7 +74,7 @@ test('decisão pendente: botão por opção, confirma antes de mandar ao termina
   assert.equal(launched.length, 0)
   assert.ok(view.find({ text: 'factory resume another-round' }))
   await view.press({ text: 'Rodar no terminal' })
-  assert.deepEqual(launched, [{ kind: 'resume', repo, job: ctx.dirName, answer: 'another-round' }])
+  assert.deepEqual(launched, [{ kind: 'resume', repo, job: ctx.dirName, answer: 'another-round', uiLang: 'pt' }])
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
@@ -78,7 +87,7 @@ test('needs_info: texto vira --info', async () => {
   await view.type({ label: 'O que faltava' }, 'Saída em "Title case"; nada de $HOME')
   await view.press({ text: 'Retomar o job' })
   await view.press({ text: 'Rodar no terminal' })
-  assert.deepEqual(launched, [{ kind: 'resume', repo, job: ctx.dirName, info: 'Saída em "Title case"; nada de $HOME' }])
+  assert.deepEqual(launched, [{ kind: 'resume', repo, job: ctx.dirName, info: 'Saída em "Title case"; nada de $HOME', uiLang: 'pt' }])
   await view.unmount()
 })
 
@@ -88,7 +97,7 @@ test('failed: tentar de novo roda factory resume sem resposta', async () => {
   await view.press({ label: 'Adicionar capitalize em src/strings.js' })
   await view.press({ text: 'Tentar de novo' })
   await view.press({ text: 'Rodar no terminal' })
-  assert.deepEqual(launched, [{ kind: 'resume', repo, job: ctx.dirName }])
+  assert.deepEqual(launched, [{ kind: 'resume', repo, job: ctx.dirName, uiLang: 'pt' }])
   await view.unmount()
 })
 
@@ -101,7 +110,7 @@ test('novo job: repo, tipo e card', async () => {
   await view.press({ text: 'Começar job' })
   await view.press({ text: 'Rodar no terminal' })
   // Idioma dos artefatos: padrão = idioma da interface (pt) → vai --lang pt
-  assert.deepEqual(launched, [{ kind: 'run', repo, type: 'sustentacao', card: 'Bug: capitalize quebra com string vazia\n\nPassos...', lang: 'pt' }])
+  assert.deepEqual(launched, [{ kind: 'run', repo, type: 'sustentacao', card: 'Bug: capitalize quebra com string vazia\n\nPassos...', lang: 'pt', uiLang: 'pt' }])
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
@@ -160,7 +169,7 @@ test('novo job: idioma dos artefatos escolhido vai como lang; "padrão da fábri
     await view.type({ label: 'Card' }, 'Card A')
     await view.press({ text: 'Start job' })
     await view.press({ text: 'Run in terminal' })
-    assert.deepEqual(launched[0], { kind: 'run', repo, type: 'feature', card: 'Card A', lang: 'ja' })
+    assert.deepEqual(launched[0], { kind: 'run', repo, type: 'feature', card: 'Card A', lang: 'ja', uiLang: 'en' })
   } finally {
     await view.unmount()
   }
@@ -172,7 +181,7 @@ test('novo job: idioma dos artefatos escolhido vai como lang; "padrão da fábri
     await v2.type({ label: 'Card' }, 'Card B')
     await v2.press({ text: 'Start job' })
     await v2.press({ text: 'Run in terminal' })
-    assert.deepEqual(launched2[0], { kind: 'run', repo, type: 'feature', card: 'Card B' })
+    assert.deepEqual(launched2[0], { kind: 'run', repo, type: 'feature', card: 'Card B', uiLang: 'en' })
   } finally {
     await v2.unmount()
   }
@@ -189,7 +198,7 @@ test('running com o processo morto: badge "Processo parou" e Retomar roda resume
     assert.ok(view.find({ text: /^O processo parou/ }))
     await view.press({ text: 'Retomar' })
     await view.press({ text: 'Rodar no terminal' })
-    assert.deepEqual(launched, [{ kind: 'resume', repo, job: ctx.dirName, force: true }])
+    assert.deepEqual(launched, [{ kind: 'resume', repo, job: ctx.dirName, force: true, uiLang: 'pt' }])
   } finally {
     await view.unmount()
   }
@@ -234,6 +243,99 @@ test('depois de mandar resume, as ações do job travam até o updatedAt mudar o
     assert.equal(view.find({ text: 'Tentar de novo', role: 'button' })?.disabled, false)
   } finally {
     Date.now = realNow
+    await view.unmount()
+  }
+})
+
+const setupWith = (over: Partial<Record<SetupStatus['items'][number]['id'], SetupStatus['items'][number]['state']>>, defaultCommand = true): SetupStatus => {
+  const items = READY.items.map((i) => (over[i.id] ? { ...i, state: over[i.id]! } : i))
+  return { items, ready: items.every((i) => !i.required || i.state === 'ok'), defaultCommand, checkedAt: 2 }
+}
+
+test('setup: tudo ok não mostra cartão; factory faltando mostra o cartão e instala com npm num terminal', async () => {
+  const ok = await mount(panel, { locale: 'en', host: mockHost({ requests: requests(sandboxJob()) }) })
+  try {
+    assert.ok(!ok.find({ text: 'Check again' }))
+  } finally {
+    await ok.unmount()
+  }
+  const launched: CommandInput[] = []
+  let status = setupWith({ factory: 'missing', deliveryLens: 'missing' })
+  let checks = 0
+  const reqs = {
+    ...requests(sandboxJob(), launched),
+    'factory.setup': () => {
+      checks++
+      return status
+    },
+    'factory.preview': (input: CommandInput) => ({ line: 'x', display: input.kind === 'install' ? `npm install -g github:x/${input.tool}` : 'y' })
+  }
+  const view = await mount(panel, { locale: 'en', host: mockHost({ requests: reqs }) })
+  try {
+    assert.ok(view.find({ text: 'Before the first job, this machine still needs:' }))
+    assert.ok(view.find({ label: 'factory CLI' }))
+    assert.ok(view.find({ text: 'Install factory' }))
+    assert.ok(view.find({ text: 'Install delivery-lens' }))
+    await view.press({ text: 'Install factory' })
+    // o comando aparece antes de ir para o terminal
+    assert.ok(view.find({ text: 'npm install -g github:x/factory' }))
+    assert.equal(launched.length, 0)
+    await view.press({ text: 'Run in terminal' })
+    assert.deepEqual(launched, [{ kind: 'install', tool: 'factory' }])
+    assert.ok(view.find({ text: /Waiting for factory to install/ }))
+    // "Check again" pergunta de novo ao worker
+    status = setupWith({ deliveryLens: 'missing' })
+    const before = checks
+    await view.press({ text: 'Check again' })
+    assert.equal(checks, before + 1)
+    assert.ok(view.find({ text: 'Jobs can run. The visual report is optional.' }))
+    await view.press({ text: 'Hide' })
+    assert.ok(!view.find({ text: 'Check again' }))
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('setup: Node antigo não oferece instalar a factory, explica e aponta nodejs.org; orquestração desligada', async () => {
+  const reqs = { ...requests(sandboxJob()), 'factory.setup': () => ({ ...setupWith({ factory: 'missing', node: 'old', orchestration: 'disabled' }), items: setupWith({ factory: 'missing', node: 'old', orchestration: 'disabled' }).items.map((i) => (i.id === 'node' ? { ...i, detail: 'v20.11.0' } : i)) }) }
+  const view = await mount(panel, { locale: 'en', host: mockHost({ requests: reqs }) })
+  try {
+    assert.ok(!view.find({ text: 'Install factory' }))
+    assert.ok(view.find({ text: 'Found v20.11.0; the factory needs Node.js 24 or newer.' }))
+    assert.ok(view.find({ text: 'nodejs.org' }))
+    assert.ok(view.find({ text: /Settings → Experimental/ }))
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('sem jobs: "como começar" roda factory init no projeto escolhido, com --ui-lang do painel', async () => {
+  const launched: CommandInput[] = []
+  const reqs = {
+    ...requests(sandboxJob(), launched),
+    'factory.overview': () => ({
+      repos: [],
+      projects: [
+        { path: '/repos/a', name: 'repo-a', initialized: false },
+        { path: '/repos/b', name: 'repo-b', initialized: false }
+      ],
+      jobs: [],
+      signature: '',
+      errors: []
+    }),
+    'factory.preview': (input: CommandInput) => ({ line: 'x', display: `factory init ${input.kind === 'init' ? input.repo : ''}` })
+  }
+  const view = await mount(panel, { locale: 'de', host: mockHost({ requests: reqs }) })
+  try {
+    assert.ok(view.find({ label: 'So geht es los' }) ?? view.find({ text: /So geht es los/ }))
+    await view.select({ label: 'Projekt' }, '/repos/b')
+    await view.press({ text: 'factory init ausführen' })
+    assert.ok(view.find({ text: 'factory init /repos/b' }))
+    await view.press({ text: 'Im Terminal ausführen' })
+    assert.deepEqual(launched, [{ kind: 'init', repo: '/repos/b', uiLang: 'de' }])
+    assert.deepEqual(view.errors, [])
+  } finally {
     await view.unmount()
   }
 })
