@@ -47,15 +47,25 @@ export function isSafeJobId(id: string): boolean {
 /** Como saber se um pid está vivo nesta máquina (o worker passa o de verdade; testes passam um falso). */
 export type ProcessProbe = { host: string; isAlive: (pid: number) => boolean }
 
+/** O motor reescreve job.process.heartbeatAt a cada ~30 s; sem batida há mais que isto, o processo parou. */
+export const HEARTBEAT_STALE_MS = 120_000
+
 /**
- * O job running ainda tem dono? A mesma regra de `factory list --json` (campo `alive`): sem pid, ou
- * pid de outra máquina, não dá para saber e conta como vivo. Só faz sentido para status running.
+ * O job running ainda tem dono?
+ * - `alive` já calculado (`factory list --json`) vale como está.
+ * - job.process.heartbeatAt com mais de 120 s: parou, em qualquer máquina (o pid de outra máquina
+ *   não dá para checar, a batida dá).
+ * - pid desta máquina: kill -0 decide.
+ * - sem heartbeat (CLI antigo) e pid de outra máquina, ou sem pid: não dá para saber, conta como vivo.
+ * Só faz sentido para status running.
  */
-export function aliveOf(j: Record<string, unknown>, probe?: ProcessProbe): boolean | null {
+export function aliveOf(j: Record<string, unknown>, probe?: ProcessProbe, now: number = Date.now()): boolean | null {
   if (j.status !== 'running') return null
   if (typeof j.alive === 'boolean') return j.alive
-  if (!probe) return null
   const p = (j.process && typeof j.process === 'object' ? j.process : null) as Record<string, unknown> | null
+  const beat = time(p?.heartbeatAt)
+  if (beat !== null && now - beat > HEARTBEAT_STALE_MS) return false
+  if (!probe) return beat !== null ? true : null
   const pid = num(p?.pid)
   if (!pid || p?.host !== probe.host) return true
   return probe.isAlive(pid)
@@ -63,7 +73,7 @@ export function aliveOf(j: Record<string, unknown>, probe?: ProcessProbe): boole
 
 export function summarize(
   raw: unknown,
-  ctx: { repo: string; repoName: string; dirName: string; mtimeMs: number; probe?: ProcessProbe }
+  ctx: { repo: string; repoName: string; dirName: string; mtimeMs: number; probe?: ProcessProbe; now?: number }
 ): JobSummary | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const j = raw as Record<string, unknown>
@@ -81,7 +91,7 @@ export function summarize(
     rounds: num(j.rounds) ?? 0,
     updatedAt: time(j.updatedAt) ?? time(j.endedAt) ?? Math.round(ctx.mtimeMs),
     waiting: decisionOf(j) !== null || status === 'needs_info' || status === 'not_reproduced',
-    alive: aliveOf(j, ctx.probe)
+    alive: aliveOf(j, ctx.probe, ctx.now)
   }
 }
 
@@ -96,11 +106,11 @@ export function decisionOf(j: Record<string, unknown>): Decision | null {
   const gateIds = gates.map((g) => String(g.id ?? '')).filter(Boolean)
   const p = (j.pending && typeof j.pending === 'object' ? j.pending : null) as Record<string, unknown> | null
   if (p && Array.isArray(p.options) && p.options.length) {
-    return { question: str(p.question) ?? str(j.reason) ?? 'Decisão pendente', options: p.options.map(String), gateIds }
+    return { question: str(p.question) ?? str(j.reason) ?? '', options: p.options.map(String), gateIds }
   }
   if (gates.length) {
     const options = [...new Set(gates.flatMap((g) => (g.options as unknown[]).map(String)))]
-    return { question: str(gates[0].question) ?? str(j.reason) ?? 'Decisão pendente', options, gateIds }
+    return { question: str(gates[0].question) ?? str(j.reason) ?? '', options, gateIds }
   }
   return null
 }

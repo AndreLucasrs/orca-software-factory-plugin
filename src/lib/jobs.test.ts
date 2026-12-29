@@ -1,6 +1,6 @@
 // Leitura do job.json: o exemplo é o job real do sandbox, com os caminhos trocados.
 import { assert, test } from 'orca/testing'
-import { decisionOf, detail, formatDuration, isSafeJobId, sortArtifacts, sortJobs, summarize } from './jobs'
+import { aliveOf, decisionOf, detail, formatDuration, isSafeJobId, sortArtifacts, sortJobs, summarize } from './jobs'
 import { SANDBOX_FILES, sandboxJob } from '../../test/fixtures'
 
 const ctx = { repo: '/repos/factory-sandbox', repoName: 'factory-sandbox', dirName: 'adicionar-capitalize-em-src-strings-js', mtimeMs: 1 }
@@ -108,4 +108,27 @@ test('formatDuration e ids seguros', () => {
   assert.ok(!isSafeJobId('../etc'))
   assert.ok(!isSafeJobId('a/b'))
   assert.ok(!isSafeJobId('.tasks'))
+})
+
+test('processo parado: heartbeat vale em qualquer máquina; sem heartbeat, pid local', () => {
+  const now = Date.parse('2026-12-29T12:00:00.000Z')
+  const probe = { host: 'esta', isAlive: (pid: number) => pid === 1 }
+  const ago = (s: number) => new Date(now - s * 1000).toISOString()
+  const job = (process: Record<string, unknown>) => ({ status: 'running', process })
+  // heartbeat recente em outra máquina: vivo
+  assert.equal(aliveOf(job({ pid: 99, host: 'outra', heartbeatAt: ago(30) }), probe, now), true)
+  // heartbeat velho (> 120 s) em outra máquina: parou
+  assert.equal(aliveOf(job({ pid: 99, host: 'outra', heartbeatAt: ago(121) }), probe, now), false)
+  // heartbeat velho nesta máquina, mesmo com o pid vivo: parou
+  assert.equal(aliveOf(job({ pid: 1, host: 'esta', heartbeatAt: ago(600) }), probe, now), false)
+  // pid local morto: parou (com ou sem heartbeat recente)
+  assert.equal(aliveOf(job({ pid: 2, host: 'esta' }), probe, now), false)
+  assert.equal(aliveOf(job({ pid: 2, host: 'esta', heartbeatAt: ago(10) }), probe, now), false)
+  // sem heartbeat (CLI antigo), outra máquina: vivo
+  assert.equal(aliveOf(job({ pid: 99, host: 'outra' }), probe, now), true)
+  // heartbeat ilegível conta como ausente; status que não é running não se aplica
+  assert.equal(aliveOf(job({ pid: 99, host: 'outra', heartbeatAt: 'ontem' }), probe, now), true)
+  assert.equal(aliveOf({ status: 'approved', process: { heartbeatAt: ago(999) } }, probe, now), null)
+  // summarize leva o now do contexto
+  assert.equal(summarize(job({ pid: 99, host: 'outra', heartbeatAt: ago(200) }), { ...ctx, probe, now })!.alive, false)
 })
