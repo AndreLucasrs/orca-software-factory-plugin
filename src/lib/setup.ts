@@ -9,11 +9,11 @@ export const NODE_MIN = 24
 /**
  * What `npm install -g` installs for each tool the panel can install. Pinned to full commit SHAs, not
  * tags (a tag can be moved): the Orca directory reviews exactly these commits. Bump them together
- * with a plugin release. shine-software-factory v0.4.0 and delivery-lens v0.3.0.
+ * with a plugin release. shine-software-factory v0.4.3 and delivery-lens v0.3.4.
  */
 export const PACKAGES = {
-  factory: 'github:AndreLucasrs/shine-software-factory#bb767520c3e8ae2f285c68a3f97fea323ff13ec2',
-  'delivery-lens': 'github:AndreLucasrs/delivery-lens#bfa5f7f89c45fc84416d350a77619131910ac737'
+  factory: 'github:AndreLucasrs/shine-software-factory#21afea84a8d30dd1ecdcf74629098474e7623d0d',
+  'delivery-lens': 'github:AndreLucasrs/delivery-lens#eaa68348b11bbb3ab798c9259dca97d09b03cd16'
 } as const
 export type Tool = keyof typeof PACKAGES
 

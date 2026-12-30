@@ -77,10 +77,10 @@ test('isReady ignora o opcional', () => {
 })
 
 test('install: npm install -g do pacote certo, depois do setup; o shell vê as palavras exatas', () => {
-  assert.equal(installLine('factory', { setupCommand: '' }), "npm install -g 'github:AndreLucasrs/shine-software-factory#bb767520c3e8ae2f285c68a3f97fea323ff13ec2'")
+  assert.equal(installLine('factory', { setupCommand: '' }), "npm install -g 'github:AndreLucasrs/shine-software-factory#21afea84a8d30dd1ecdcf74629098474e7623d0d'")
   assert.equal(
     installLine('delivery-lens', { setupCommand: 'eval "$(fnm env)" && fnm use 24 >/dev/null' }),
-    `eval "$(fnm env)" && fnm use 24 >/dev/null && npm install -g 'github:AndreLucasrs/delivery-lens#bfa5f7f89c45fc84416d350a77619131910ac737'`
+    `eval "$(fnm env)" && fnm use 24 >/dev/null && npm install -g 'github:AndreLucasrs/delivery-lens#eaa68348b11bbb3ab798c9259dca97d09b03cd16'`
   )
   assert.equal(isTool('factory'), true)
   assert.equal(isTool('delivery-lens'), true)
